@@ -5,6 +5,7 @@ import { v4 as uuidv4 } from 'uuid'
 import db from '../db/database.js'
 import { authenticate } from '../middleware/auth.js'
 import { MAX_MESSAGE } from '../services/rentalChat.js'
+import { safeNotify } from '../services/notify.js'
 
 const router = Router()
 
@@ -12,10 +13,18 @@ const cleanText = (t) => String(t ?? '').trim()
 
 function addMessage(convoId, senderId, text) {
     const messageId = uuidv4()
+    // Was the other person already sitting on unread messages from this sender? Then they've been told.
+    const alreadyUnread = db.prepare('SELECT COUNT(*) n FROM messages WHERE conversation_id = ? AND sender_id = ? AND is_read = 0').get(convoId, senderId).n
     db.transaction(() => {
         db.prepare('INSERT INTO messages (id, conversation_id, sender_id, text) VALUES (?, ?, ?, ?)').run(messageId, convoId, senderId, text)
         db.prepare('UPDATE conversations SET last_message = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(text.slice(0, 500), convoId)
     })()
+    if (!alreadyUnread) {
+        const c = db.prepare(`SELECT c.user1_id, c.user2_id, l.title, u.first_name FROM conversations c JOIN listings l ON l.id = c.listing_id
+            JOIN users u ON u.id = ? WHERE c.id = ?`).get(senderId, convoId)
+        const to = c && (c.user1_id === senderId ? c.user2_id : c.user1_id)
+        if (to) safeNotify(to, 'new_message', { conversationId: convoId, senderName: c.first_name || 'Someone', title: c.title, text })
+    }
     return messageId
 }
 

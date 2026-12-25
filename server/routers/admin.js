@@ -8,6 +8,8 @@ import { claimWithEvents, addClaimEvent, listPhotos, trustSummary } from './book
 import { identityStripe } from '../services/identity.js'
 import { safeNotify } from '../services/notify.js'
 import { collectClaim } from '../services/moneyRules.js'
+import { listBackups, backupNow, backupPath, BACKUP_DIR, listErrors, logError } from '../services/ops.js'
+import fs from 'fs'
 
 const router = Router()
 router.use(requireAdmin)
@@ -313,6 +315,35 @@ router.get('/audit', (req, res) => {
     const rows = db.prepare(`SELECT a.*, u.email AS admin_email FROM admin_actions a LEFT JOIN users u ON u.id = a.admin_id
         ORDER BY a.created_at DESC LIMIT 100`).all()
     res.json({ actions: rows })
+})
+
+// ─── Backups and errors ───
+router.get('/backups', (req, res) => res.json({ backups: listBackups(), dir: BACKUP_DIR() }))
+
+router.post('/backups', async (req, res) => {
+    try {
+        const b = await backupNow()
+        audit(req, 'backup_create', 'system', 'database', { name: b.name })
+        res.status(201).json({ backup: b, backups: listBackups() })
+    } catch (err) {
+        logError({ source: 'server', message: `Backup failed: ${err.message}`, stack: err.stack })
+        res.status(500).json({ error: 'Backup failed. Check the error log.' })
+    }
+})
+
+router.get('/backups/:name', (req, res) => {
+    const file = backupPath(req.params.name)
+    if (!file || !fs.existsSync(file)) return res.status(404).json({ error: 'Backup not found' })
+    audit(req, 'backup_download', 'system', 'database', { name: req.params.name })
+    res.download(file, req.params.name)
+})
+
+router.get('/errors', (req, res) => res.json({ errors: listErrors(200) }))
+
+router.delete('/errors', (req, res) => {
+    const n = db.prepare('DELETE FROM error_log').run().changes
+    audit(req, 'errors_clear', 'system', 'errors', { cleared: n })
+    res.json({ cleared: n })
 })
 
 // Health of the integrations (shows which keys are still missing)

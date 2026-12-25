@@ -24,6 +24,8 @@ import helpdeskRoutes from './routers/helpdesk.js'
 import { startScheduler } from './services/notify.js'
 import { siteRouting } from './middleware/siteRouting.js'
 import { UPLOADS_DIR } from './utils/paths.js'
+import { logError, startBackups, sitemapXml, robotsTxt, listingMeta, injectMeta, MANIFEST } from './services/ops.js'
+import fs from 'fs'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -92,6 +94,20 @@ app.get('/api/health', (req, res) => {
     res.json({ status: 'ok', timestamp: new Date().toISOString() })
 })
 
+// Errors from people's browsers (window.onerror) go into the same error log as server errors
+const clientErrorLimiter = rateLimit({ windowMs: 60 * 1000, max: 20 })
+app.post('/api/errors', clientErrorLimiter, (req, res) => {
+    const { message, stack, path } = req.body || {}
+    if (message) logError({ source: 'client', message: String(message).slice(0, 500), stack: String(stack || '').slice(0, 4000), path: String(path || '').slice(0, 300) })
+    res.status(204).end()
+})
+
+// Search engines and "add to home screen". Indexing stays off until SITE_INDEXABLE=true (launch day).
+const siteBase = (req) => (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '')
+app.get('/robots.txt', (req, res) => res.type('text/plain').send(robotsTxt(siteBase(req), { indexable: process.env.SITE_INDEXABLE === 'true' })))
+app.get('/sitemap.xml', (req, res) => res.type('application/xml').send(sitemapXml(siteBase(req))))
+app.get('/manifest.webmanifest', (req, res) => res.type('application/manifest+json').send(JSON.stringify(MANIFEST)))
+
 // Unknown API routes return JSON 404 (not the website's HTML)
 app.use('/api', (req, res) => {
     res.status(404).json({ error: 'Not found' })
@@ -99,22 +115,37 @@ app.use('/api', (req, res) => {
 
 // Serve static files in production
 if (process.env.NODE_ENV === 'production') {
-    app.use(express.static(join(__dirname, '../dist')))
-    app.get('*', (req, res) => {
-        res.sendFile(join(__dirname, '../dist/index.html'))
+    app.use(express.static(join(__dirname, '../dist'), { index: false }))
+    let indexHtml = null
+    const page = () => (indexHtml ??= fs.readFileSync(join(__dirname, '../dist/index.html'), 'utf8'))
+    // Listing pages get their own title, description and preview image for link sharing
+    app.get('/listing/:id', (req, res) => {
+        res.type('html').send(injectMeta(page(), listingMeta(req.params.id, siteBase(req))))
     })
+    app.get('*', (req, res) => res.type('html').send(page()))
 }
 
-// Error handler
+// Error handler: logged (admin page → Errors), the visitor gets a plain message
 app.use((err, req, res, next) => {
     console.error('Server error:', err)
+    logError({ source: 'server', message: err.message, stack: err.stack, path: `${req.method} ${req.originalUrl}`, userId: req.user?.id })
     res.status(500).json({ error: 'Internal server error' })
+})
+process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled rejection:', reason)
+    logError({ source: 'server', message: `Unhandled rejection: ${reason?.message || reason}`, stack: reason?.stack })
+})
+process.on('uncaughtException', (err) => {
+    console.error('Uncaught exception:', err)
+    logError({ source: 'server', message: `Crash: ${err.message}`, stack: err.stack })
+    process.exit(1)   // let Render restart a clean process
 })
 
 // Initialize database and start server
 initDatabase()
 seedDatabase()
 startScheduler()   // reminders: pickup tomorrow, time to ship, return due/overdue, finish verification
+startBackups()     // a copy of the database once a day (admin page → Backups)
 
 app.listen(PORT, () => {
     console.log(`🚀 Server running on http://localhost:${PORT}`)
