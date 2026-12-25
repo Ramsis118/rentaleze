@@ -9,6 +9,7 @@ import { generateLabelsForBooking, voidLabelsForBooking, getShipments } from '..
 import { sendPasswordReset } from './auth.js'
 import { releasePayment, refundPayment } from '../services/bookingPayments.js'
 import { getRentalRecord, findBookingId, validatePolicy, savePolicy, recordsCsv, bookingNo, parseItemNo } from '../services/rentalRecord.js'
+import { postSupportMessage } from '../services/rentalChat.js'
 import { createTicket, toTicket, ticketMessages, CATEGORIES, PRIORITIES, STATUSES } from './support.js'
 
 const router = Router()
@@ -330,6 +331,14 @@ router.put('/bookings/:id/insurance', (req, res) => {
     })
     noteOnTickets(b.id, req.user.id, `Insurance updated by ${req.user.first_name}: ${data.provider || 'insurer'} policy ${data.policy_number || '(none)'} — ${data.status}${data.claim_number ? `, claim ${data.claim_number} ${data.claim_status || ''}` : ''}`)
     res.json(getRentalRecord(b.id, 'staff'))
+})
+
+// Support writes into the renter ↔ owner chat for this rental (both get notified)
+router.post('/bookings/:id/messages', (req, res) => {
+    const out = postSupportMessage(req.params.id, req.user, req.body?.text)
+    if (out.error) return res.status(out.status || 400).json({ error: out.error })
+    audit(req, 'support_chat_message', 'booking', req.params.id, { conversationId: out.conversationId, length: String(req.body.text).trim().length })
+    res.status(201).json(getRentalRecord(req.params.id, 'staff'))
 })
 
 router.post('/bookings/:id/cancel', async (req, res) => {

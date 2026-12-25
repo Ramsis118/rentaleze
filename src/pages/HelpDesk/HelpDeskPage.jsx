@@ -408,7 +408,8 @@ function RecordCard({ id, refreshKey }) {
     const { data: record, setData, error } = useLoad(() => api.helpdesk(`/records/${id}`), [id, refreshKey])
     if (!record) return error ? <Err msg={error} /> : <Spinner />
     const saveInsurance = async (form) => setData(await api.helpdesk(`/bookings/${record.id}/insurance`, { method: 'PUT', body: form }))
-    return <div className="bg-white/60 border border-rl-gray-3 rounded-2xl p-4"><RentalRecord record={record} onSaveInsurance={saveInsurance} /></div>
+    const sendChat = async (text) => setData(await api.helpdesk(`/bookings/${record.id}/messages`, { method: 'POST', body: { text } }))
+    return <div className="bg-white/60 border border-rl-gray-3 rounded-2xl p-4"><RentalRecord record={record} onSaveInsurance={saveInsurance} onSendChat={sendChat} /></div>
 }
 
 function BookingView({ id, go }) {

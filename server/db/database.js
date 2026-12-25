@@ -86,7 +86,8 @@ function upgradeDatabase() {
         ['bookings', 'number', 'INTEGER'],        // shown as RZB-100001
         ['listings', 'number', 'INTEGER'],        // shown as RZI-100001
         ['listings', 'serial_number', 'TEXT'],    // private: owner + staff (for insurance and claims)
-        ['listings', 'item_value', 'REAL']        // private: replacement value in USD
+        ['listings', 'item_value', 'REAL'],       // private: replacement value in USD
+        ['messages', 'sender_role', 'TEXT']       // NULL = renter/owner, 'support' = Rentaleze Support
     ]
 
     for (const [table, name, type] of columns) {

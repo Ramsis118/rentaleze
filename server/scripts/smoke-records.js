@@ -79,6 +79,7 @@ async function main() {
     check('renters see the item number but not serial or value', r.data.itemNumber === listing.itemNumber && r.data.serialNumber === undefined && r.data.itemValue === undefined)
     r = await call('POST', '/listings', { token: owner.token, body: {
         title: 'Ladder', category: 'tools', pricePerDay: 15, location: 'Atlanta, GA', images: ['https://example.com/b.jpg'], status: 'active' } })
+    const ladder = r.data
     const n1 = Number(listing.itemNumber.slice(4)); const n2 = Number(String(r.data.itemNumber).slice(4))
     check('item numbers count up', n2 === n1 + 1, `${listing.itemNumber} → ${r.data.itemNumber}`)
     r = await call('PUT', `/listings/${listing.id}`, { token: owner.token, body: { itemValue: -5 } })
@@ -153,6 +154,53 @@ async function main() {
     check('policy shows on the timeline', r.data.timeline.some(t => /Insurance added/.test(t.what)))
     check('insurance change is in the activity log', db.prepare(`SELECT COUNT(*) n FROM admin_actions WHERE action = 'support_update_insurance' AND target_id = ?`).get(booking.id).n === 2)
 
+    console.log('Renter ↔ owner chat on the record')
+    r = await call('POST', '/messages', { token: renter.token, body: { listingId: listing.id, recipientId: owner.user.id, text: 'Hi! Is the hose included?' } })
+    check('renter messages the owner', r.status === 201, JSON.stringify(r.data))
+    const convoId = r.data.conversationId
+    r = await call('POST', `/messages/${convoId}`, { token: owner.token, body: { text: 'Yes, 25 ft hose and two nozzles.' } })
+    check('owner replies in the same conversation', r.status === 201 && r.data.conversationId === convoId, JSON.stringify(r.data))
+    r = await call('POST', `/messages/${convoId}`, { token: stranger.token, body: { text: 'hello' } })
+    check('outsiders cannot post in the chat', r.status === 404)
+    r = await call('POST', `/messages/${convoId}`, { token: renter.token, body: { text: '   ' } })
+    check('empty messages are rejected', r.status === 400)
+    r = await call('POST', '/messages', { token: renter.token, body: { listingId: listing.id, recipientId: stranger.user.id, text: 'hey' } })
+    check('chats about an item must include its owner', r.status === 400)
+    r = await call('GET', `/bookings/${booking.id}/record`, { token: renter.token })
+    check('chat is on the renter’s record', r.data.chat?.conversationId === convoId && r.data.chat.total === 2 && r.data.chat.messages[0].from === 'renter' && r.data.chat.messages[1].from === 'owner',
+        JSON.stringify(r.data.chat))
+    r = await call('GET', `/helpdesk/records/${booking.bookingNumber}`, { token: agent.token })
+    check('support sees the full chat log', r.data.chat.total === 2 && r.data.chat.messages[1].text === 'Yes, 25 ft hose and two nozzles.')
+    const readBefore = db.prepare('SELECT COUNT(*) n FROM messages WHERE conversation_id = ? AND is_read = 1').get(convoId).n
+
+    r = await call('POST', `/helpdesk/bookings/${booking.id}/messages`, { token: agent.token, body: { text: 'Hi both, Aaron from Rentaleze here. The washer ships tomorrow.' } })
+    check('support writes into the chat', r.status === 201 && r.data.chat.total === 3 && r.data.chat.messages[2].from === 'support', JSON.stringify(r.data.chat || r.data).slice(0, 300))
+    check('support reading the chat doesn’t mark it read for them', db.prepare('SELECT COUNT(*) n FROM messages WHERE conversation_id = ? AND is_read = 1').get(convoId).n === readBefore)
+    r = await call('POST', `/helpdesk/bookings/${booking.id}/messages`, { token: renter.token, body: { text: 'pretending to be support' } })
+    check('customers cannot post as support', r.status === 403)
+    r = await call('GET', `/messages/${convoId}`, { token: renter.token })
+    const sup = r.data.messages?.find(m => m.sender_role === 'support')
+    check('renter sees it labelled Rentaleze Support', sup?.sender_name === 'Rentaleze Support' && sup.support_agent === 'Aaron' && !sup.sender_avatar, JSON.stringify(sup))
+    r = await call('GET', '/messages', { token: owner.token })
+    const ownerConvo = r.data.find(c => c.id === convoId)
+    check('owner’s inbox flags support and has the item id', ownerConvo?.has_support === true && ownerConvo.listing_id === listing.id && ownerConvo.unread >= 1, JSON.stringify(ownerConvo))
+    await sleep(200)
+    const supNotes = db.prepare(`SELECT user_id, link FROM notifications WHERE type = 'support_message'`).all()
+    check('renter and owner are both notified', supNotes.some(n => n.user_id === renter.user.id) && supNotes.some(n => n.user_id === owner.user.id) && supNotes.every(n => n.link === `/dashboard/messages?c=${convoId}`))
+    check('support message is logged', db.prepare(`SELECT COUNT(*) n FROM admin_actions WHERE action = 'support_chat_message' AND target_id = ?`).get(booking.id).n === 1)
+    r = await call('GET', `/bookings/${booking.id}/record`, { token: owner.token })
+    check('support message shows on the timeline', r.data.timeline.some(t => /Rentaleze Support \(Aaron\) wrote in the chat/.test(t.what)))
+
+    r = await call('POST', '/bookings', { token: renter.token, body: { listingId: ladder.id, startDate: isoDay(10), endDate: isoDay(12), fulfillment: 'pickup' } })
+    check('second (pickup) booking created', r.status === 201, JSON.stringify(r.data))
+    const b2 = r.data
+    r = await call('POST', `/helpdesk/bookings/${b2.id}/messages`, { token: agent.token, body: { text: 'Starting a thread so you two can plan pickup.' } })
+    check('support can start a chat that didn’t exist yet', r.status === 201 && !!r.data.chat.conversationId && r.data.chat.total === 1)
+    r = await call('GET', '/messages', { token: renter.token })
+    check('new chat appears in the renter’s inbox', r.data.some(c => c.listing_id === ladder.id && c.has_support))
+    r = await call('POST', `/messages/${r.data.find(c => c.listing_id === ladder.id).id}`, { token: renter.token, body: { text: 'Thanks! Saturday works.' } })
+    check('renter can reply to it', r.status === 201)
+
     console.log('Search box')
     for (const [label, q] of [['booking #', booking.bookingNumber], ['item #', listing.itemNumber], ['serial #', '=HYPERLINK("x")'], ['policy #', 'POL-55-1234'], ['tracking #', tracking]]) {
         r = await call('GET', `/helpdesk/search?q=${encodeURIComponent(q)}`, { token: agent.token })
@@ -165,7 +213,8 @@ async function main() {
     r = await call('GET', '/helpdesk/records.csv', { token: admin.token })
     check('admin downloads a CSV', r.status === 200 && r.type.startsWith('text/csv'), `${r.status} ${r.type}`)
     const lines = String(r.data).replace(/^\uFEFF/, '').trim().split(/\r?\n/)
-    check('one header row + one rental', lines.length === 2, String(lines.length))
+    check('one header row + two rentals', lines.length === 3, String(lines.length))
+    check('chat counts are in the export', lines[0].includes('Chat messages') && lines[0].includes('Support messages'))
     check('row has booking #, item #, tracking, policy and claim', [booking.bookingNumber, listing.itemNumber, tracking, 'POL-55-1234', 'CLM-7781'].every(v => lines[1].includes(v)))
     check('formula-looking values are made safe', lines[1].includes(`"'=HYPERLINK(""x"")"`), lines[1].slice(0, 300))
     r = await call('GET', `/helpdesk/records.csv?status=cancelled`, { token: admin.token })

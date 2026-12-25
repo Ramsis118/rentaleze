@@ -7,6 +7,7 @@
 import { v4 as uuidv4 } from 'uuid'
 import db from '../db/database.js'
 import { getShipments } from './shipping.js'
+import { chatForBooking } from './rentalChat.js'
 
 export const bookingNo = (n) => (n ? `RZB-${n}` : null)
 export const itemNo = (n) => (n ? `RZI-${n}` : null)
@@ -101,6 +102,8 @@ export function getRentalRecord(bookingId, view = 'staff') {
     if (['cancelled', 'declined', 'expired', 'completed'].includes(b.status) && b.updated_at) {
         timeline.push({ at: b.updated_at, what: `Booking ${b.status}${b.cancelled_by ? ` by ${b.cancelled_by}` : ''}` })
     }
+    const chat = chatForBooking(b.id)
+    for (const m of chat.messages) if (m.from === 'support') timeline.push({ at: m.at, what: `${m.name} wrote in the chat` })
     if (staff) {
         const acts = db.prepare(`SELECT a.action, a.created_at, u.first_name FROM admin_actions a LEFT JOIN users u ON u.id = a.admin_id
             WHERE a.target_id = ? ORDER BY a.created_at`).all(b.id)
@@ -162,6 +165,7 @@ export function getRentalRecord(bookingId, view = 'staff') {
             amountRequested: c.amount_requested, amountApproved: c.amount_approved, createdAt: c.created_at, resolvedAt: c.resolved_at
         })),
         photos: { pickup: photoCounts.pickup || 0, return: photoCounts.return || 0, claim: photoCounts.claim || 0 },
+        chat,
         timeline
     }
 }
@@ -242,6 +246,7 @@ const CSV_COLUMNS = [
     ['Insurer', r => r.insurance.provider], ['Policy #', r => r.insurance.policyNumber], ['Policy status', r => r.insurance.status],
     ['Coverage', r => r.insurance.coverageAmount], ['Deductible', r => r.insurance.deductible], ['Premium', r => r.insurance.premium],
     ['Insurance claim #', r => r.insurance.claimNumber], ['Insurance claim status', r => r.insurance.claimStatus],
+    ['Chat messages', r => r.chat.total], ['Support messages', r => r.chat.messages.filter(m => m.from === 'support').length],
     ['Rentaleze claims', r => r.claims.length], ['Open claims', r => r.claims.filter(c => ['open', 'under_review'].includes(c.status)).length]
 ]
 const csvCell = (v) => {

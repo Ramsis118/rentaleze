@@ -254,12 +254,19 @@ function ClaimForm({ data, onUpdated, onCancel }) {
 function RecordSection({ bookingId }) {
     const [record, setRecord] = useState(null)
     const [error, setError] = useState('')
-    useEffect(() => { api.getBookingRecord(bookingId).then(setRecord).catch(err => setError(err.message)) }, [bookingId])
+    const load = useCallback(() => api.getBookingRecord(bookingId).then(setRecord).catch(err => setError(err.message)), [bookingId])
+    useEffect(() => { load() }, [load])
     if (error) return <p className="text-sm text-red-600">{error}</p>
     if (!record) return null
+    // Reply in the existing chat, or start it with the other person
+    const sendChat = async (text) => {
+        if (record.chat.conversationId) await api.request(`/messages/${record.chat.conversationId}`, { method: 'POST', body: JSON.stringify({ text }) })
+        else await api.request('/messages', { method: 'POST', body: JSON.stringify({ listingId: record.item.id, recipientId: record.view === 'owner' ? record.renter.id : record.owner.id, text }) })
+        await load()
+    }
     return (
         <section className="border border-rl-gray-3 rounded-2xl p-5 sm:p-6 bg-rl-gray-4/40">
-            <RentalRecord record={record} />
+            <RentalRecord record={record} onSendChat={record.view === 'staff' ? undefined : sendChat} />
         </section>
     )
 }

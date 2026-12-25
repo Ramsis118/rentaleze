@@ -49,6 +49,62 @@ function Leg({ title, leg }) {
     )
 }
 
+// Renter ↔ owner chat, with Rentaleze Support messages marked. onSend is optional.
+function Chat({ record: r, onSend }) {
+    const [text, setText] = useState('')
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState('')
+    const staff = r.view === 'staff'
+    const msgs = r.chat?.messages || []
+    const send = async (e) => {
+        e.preventDefault()
+        if (!text.trim()) return
+        setBusy(true); setError('')
+        try { await onSend(text.trim()); setText('') } catch (err) { setError(err.message) } finally { setBusy(false) }
+    }
+    const style = (m) => {
+        if (m.from === 'support') return { box: 'bg-amber-50 border border-amber-200 mx-auto', align: 'justify-center' }
+        const mine = m.from === r.view
+        if (staff) return m.from === 'owner' ? { box: 'bg-rl-blue-50', align: 'justify-end' } : { box: 'bg-white border border-rl-gray-3', align: 'justify-start' }
+        return mine ? { box: 'bg-rl-blue text-white', align: 'justify-end' } : { box: 'bg-white border border-rl-gray-3', align: 'justify-start' }
+    }
+    return (
+        <Box title={`Chat between renter and owner${r.chat?.total ? ` (${r.chat.total})` : ''}`}>
+            {msgs.length === 0
+                ? <p className="text-sm text-rl-gray">No messages yet.</p>
+                : (
+                    <div className="max-h-96 overflow-y-auto space-y-2 pr-1 print:max-h-none print:overflow-visible">
+                        {r.chat.total > msgs.length && <p className="text-xs text-rl-gray text-center">Showing the latest {msgs.length} of {r.chat.total} messages</p>}
+                        {msgs.map(m => {
+                            const s = style(m)
+                            const mine = !staff && m.from === r.view
+                            return (
+                                <div key={m.id} className={`flex ${s.align}`}>
+                                    <div className={`max-w-[80%] rounded-xl px-3 py-2 ${s.box}`}>
+                                        <p className={`text-[11px] font-semibold ${mine ? 'text-white/80' : m.from === 'support' ? 'text-amber-800' : 'text-rl-gray'}`}>
+                                            {mine ? 'You' : m.name}{staff && m.from !== 'support' ? ` · ${m.from}` : ''} · {when(m.at)}
+                                        </p>
+                                        <p className="text-sm whitespace-pre-line break-words">{m.text}</p>
+                                    </div>
+                                </div>
+                            )
+                        })}
+                    </div>
+                )}
+            {onSend && (
+                <form onSubmit={send} className="mt-3 flex gap-2 print:hidden">
+                    <input className="input-field py-2 text-sm" value={text} onChange={e => setText(e.target.value)} maxLength={4000}
+                        placeholder={staff ? 'Write to both the renter and the owner as Rentaleze Support…' : 'Message the other person…'} />
+                    <button disabled={busy || !text.trim()} className="btn-primary text-sm shrink-0 disabled:opacity-60">{busy ? 'Sending…' : staff ? 'Send as Support' : 'Send'}</button>
+                </form>
+            )}
+            {staff && onSend && <p className="text-xs text-rl-gray mt-1 print:hidden">Both people see this message in their chat and get a notification.</p>}
+            {!staff && <p className="text-xs text-rl-gray mt-2">Rentaleze Support can read this chat and may join it to help with a problem.</p>}
+            {error && <p className="text-xs text-red-600 mt-1">{error}</p>}
+        </Box>
+    )
+}
+
 const EMPTY_POLICY = { provider: '', policyNumber: '', status: 'active', coverageAmount: '', deductible: '', premium: '', paidBy: '', startsOn: '', endsOn: '', certificateUrl: '', claimNumber: '', claimStatus: '', notes: '' }
 
 function InsuranceForm({ record, onSave, onDone }) {
@@ -126,7 +182,7 @@ function recordText(r) {
     return lines.join('\n')
 }
 
-export default function RentalRecord({ record: r, onSaveInsurance }) {
+export default function RentalRecord({ record: r, onSaveInsurance, onSendChat }) {
     const [editing, setEditing] = useState(false)
     const [copied, setCopied] = useState(false)
     const staff = r.view === 'staff'
@@ -230,6 +286,8 @@ export default function RentalRecord({ record: r, onSaveInsurance }) {
                     </div>
                 </Box>
             )}
+
+            {r.chat && <Chat record={r} onSend={onSendChat} />}
 
             <div className="grid md:grid-cols-2 gap-3">
                 <Box title="Claims & condition photos">

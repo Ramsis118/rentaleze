@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import api from '../../api'
 
@@ -12,17 +12,20 @@ export default function MessagesPage() {
     const [messages, setMessages] = useState([])
     const [loadingMsgs, setLoadingMsgs] = useState(false)
     const [inputText, setInputText] = useState('')
+    const [sendError, setSendError] = useState('')
+    const [searchParams] = useSearchParams()
     
     const messagesEndRef = useRef(null)
 
-    // Fetch conversations list
+    // Fetch conversations list (?c=<id> opens that conversation, e.g. from a Support notification)
     useEffect(() => {
         const fetchConv = async () => {
             try {
                 const data = await api.request('/messages')
                 setConversations(data)
+                const wanted = data.find(c => c.id === searchParams.get('c'))
                 if (data.length > 0 && !activeConvo) {
-                    handleSelectConvo(data[0])
+                    handleSelectConvo(wanted || data[0])
                 }
             } catch (error) {
                 console.error(error)
@@ -59,6 +62,7 @@ export default function MessagesPage() {
 
         const sentText = inputText
         setInputText('')
+        setSendError('')
 
         // Optimistic update
         const tempMsg = {
@@ -71,19 +75,14 @@ export default function MessagesPage() {
         scrollToBottom()
 
         try {
-            await api.request('/messages', {
-                method: 'POST',
-                body: JSON.stringify({
-                    listingId: activeConvo.listing_id || activeConvo.id, // Depends on actual query format, assuming we pass recipient
-                    recipientId: activeConvo.other_user_id,
-                    text: sentText
-                })
-            })
-            // Refresh conversations list to update preview
+            // Reply into this conversation (keeps Rentaleze Support's messages in the same thread)
+            await api.request(`/messages/${activeConvo.id}`, { method: 'POST', body: JSON.stringify({ text: sentText }) })
             const data = await api.request('/messages')
             setConversations(data)
         } catch (error) {
-            alert('Failed to send message')
+            setMessages(prev => prev.filter(m => m.id !== tempMsg.id))
+            setInputText(sentText)
+            setSendError(error.message || 'Failed to send message')
         }
     }
 
@@ -125,7 +124,11 @@ export default function MessagesPage() {
                                         <h4 className="font-bold text-rl-dark text-sm truncate pr-2">{c.other_first_name}</h4>
                                         <span className="text-[10px] font-medium text-rl-gray shrink-0">{formatDate(c.updated_at)}</span>
                                     </div>
-                                    <p className="text-xs font-semibold text-rl-blue truncate mb-0.5">{c.listing_title}</p>
+                                    <p className="text-xs font-semibold text-rl-blue truncate mb-0.5">
+                                        {c.listing_title}
+                                        {c.has_support && <span className="ml-1.5 text-[10px] font-bold text-amber-800 bg-amber-100 rounded-full px-1.5 py-0.5">Support</span>}
+                                        {c.unread > 0 && activeConvo?.id !== c.id && <span className="ml-1.5 text-[10px] font-bold text-white bg-rl-blue rounded-full px-1.5 py-0.5">{c.unread}</span>}
+                                    </p>
                                     <p className="text-xs text-rl-gray truncate">{c.last_message}</p>
                                 </div>
                             </button>
@@ -160,6 +163,17 @@ export default function MessagesPage() {
                                 <div className="text-center text-sm text-rl-gray py-8">No messages in this conversation.</div>
                             ) : (
                                 messages.map(msg => {
+                                    if (msg.sender_role === 'support') {
+                                        return (
+                                            <div key={msg.id} className="flex justify-center">
+                                                <div className="max-w-[85%] rounded-2xl px-4 py-2 bg-amber-50 border border-amber-200 text-rl-dark">
+                                                    <p className="text-[11px] font-bold text-amber-800">Rentaleze Support{msg.support_agent ? ` · ${msg.support_agent}` : ''}</p>
+                                                    <p className="text-sm whitespace-pre-line">{msg.text}</p>
+                                                    <p className="text-[10px] mt-1 text-right text-rl-gray-2">{formatTime(msg.created_at)}</p>
+                                                </div>
+                                            </div>
+                                        )
+                                    }
                                     const isMe = msg.sender_id === user.id
                                     return (
                                         <div key={msg.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
@@ -194,6 +208,8 @@ export default function MessagesPage() {
                                     <svg className="w-5 h-5 -ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" /></svg>
                                 </button>
                             </form>
+                            {sendError && <p className="text-xs text-red-600 mt-2">{sendError}</p>}
+                            <p className="text-[11px] text-rl-gray-2 mt-2">Rentaleze Support can read this chat and may join it to help with a rental problem.</p>
                         </div>
                     </>
                 ) : (

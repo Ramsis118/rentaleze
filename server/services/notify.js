@@ -13,6 +13,20 @@ const link = (path) => `${appUrl()}${path}`
 // channels: which ways it can go out. required: email is sent even if the person turned emails off
 // (security and account notices). SMS only ever goes to a verified phone with texts turned on.
 export const EVENTS = {
+    support_message: {     // → renter and owner, when Rentaleze Support writes in their chat
+        channels: ['inapp', 'email'],
+        build: (u, d) => ({
+            title: `Rentaleze Support replied in your chat about ${d.title}`,
+            body: d.text.length > 140 ? `${d.text.slice(0, 137)}…` : d.text,
+            link: `/dashboard/messages?c=${d.conversationId}`,
+            email: {
+                subject: `Message from Rentaleze Support about ${d.title}`,
+                heading: 'Rentaleze Support joined your conversation',
+                paragraphs: [`${d.staffName} from Rentaleze Support wrote in your chat about ${d.title}${d.bookingNumber ? ` (rental ${d.bookingNumber})` : ''}:`, d.text],
+                button: { label: 'Open the conversation', url: link(`/dashboard/messages?c=${d.conversationId}`) }
+            }
+        })
+    },
     welcome: {
         channels: ['inapp', 'email'],
         build: (u) => ({
