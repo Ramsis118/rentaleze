@@ -1,0 +1,45 @@
+# Runs on every push and pull request: install, build the site, run the smoke tests.
+# The Stripe tests run only when the repo has a STRIPE_TEST_SECRET_KEY secret (an sk_test_ key);
+# otherwise they are skipped. Live keys are refused by the code.
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DISABLE_BACKUPS: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build the site
+        run: npx vite build
+      - name: Smoke tests (no outside services)
+        run: |
+          node server/scripts/smoke-shipping.js
+          node server/scripts/smoke-trust.js
+          node server/scripts/smoke-helpdesk.js
+          node server/scripts/smoke-records.js
+      - name: Stripe test-mode suites
+        env:
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+        run: |
+          if [ -z "$STRIPE_SECRET_KEY" ]; then
+            echo "No STRIPE_TEST_SECRET_KEY secret: skipping payment and launch tests."
+            exit 0
+          fi
+          case "$STRIPE_SECRET_KEY" in sk_test_*) ;; *) echo "STRIPE_TEST_SECRET_KEY must be a test key (sk_test_...)"; exit 1 ;; esac
+          node server/scripts/smoke-payments.js
+          node server/scripts/smoke-launch.js

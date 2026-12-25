@@ -912,7 +912,7 @@ export default function ListingDetailPage() {
                 <div className="pt-2 mt-2 border-t border-rl-gray-3">
                   <p className="text-xs text-rl-gray-2 flex items-center gap-1.5">
                     <span>📋</span>
-                    <span>You can cancel any time before pickup.</span>
+                    <span>{(() => { const [name, text] = POLICY_TEXT[listing.cancellationPolicy] || POLICY_TEXT.moderate; return `${name} cancellation: ${text}` })()}</span>
                   </p>
                 </div>
               </div>
