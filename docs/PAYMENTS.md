@@ -34,7 +34,7 @@ The help desk booking card shows the payment status (Card held / Paid / Released
 
 1. Stripe Dashboard (Test mode on) → Developers → Webhooks → **Add endpoint**
 2. URL: `https://beta.rentaleze.com/api/payments/webhook`
-3. Events: `checkout.session.completed`, `checkout.session.expired`, `account.updated`
+3. Events: `checkout.session.completed`, `checkout.session.expired`, `account.updated`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.voided`, `invoice.marked_uncollectible` (the subscription events keep Rentaleze Pro in sync; the invoice events track business invoices, late-fee invoices and damage invoices; see `docs/LAUNCH_FEATURES.md`)
 4. Copy the **Signing secret** (`whsec_…`) into Render as `STRIPE_WEBHOOK_SECRET`
 
 The beta password gate lets this URL through. Without the webhook, payments still work when the renter comes back to the site after paying. The webhook covers renters who close the tab, expired pages, and owners finishing payout setup.
