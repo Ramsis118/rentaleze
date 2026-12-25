@@ -1,7 +1,8 @@
 import { Router } from 'express'
 import { v4 as uuidv4 } from 'uuid'
 import db from '../db/database.js'
-import { authenticate } from '../middleware/auth.js'
+import { authenticate, isStaff } from '../middleware/auth.js'
+import { getRentalRecord, bookingNo } from '../services/rentalRecord.js'
 import {
     quoteShipping, validateAddress, generateLabelsForBooking, voidLabelsForBooking, getShipments
 } from '../services/shipping.js'
@@ -74,6 +75,7 @@ function toBooking(row, viewerId) {
     const isDemo = row.owner_id?.startsWith('demo-')
     return {
         id: row.id,
+        bookingNumber: bookingNo(row.number),
         listingId: row.listing_id,
         title: row.title,
         image: row.image,
@@ -263,6 +265,15 @@ router.get('/rentals', authenticate, (req, res) => {
 })
 
 // One booking (renter or owner only)
+// The full rental record for the renter or owner (staff use the help desk version)
+router.get('/:id/record', authenticate, (req, res) => {
+    const row = db.prepare('SELECT b.user_id, l.owner_id FROM bookings b JOIN listings l ON l.id = b.listing_id WHERE b.id = ?').get(req.params.id)
+    if (!row) return res.status(404).json({ error: 'Booking not found' })
+    const view = row.owner_id === req.user.id ? 'owner' : row.user_id === req.user.id ? 'renter' : isStaff(req.user) ? 'staff' : null
+    if (!view) return res.status(403).json({ error: 'Not authorized' })
+    res.json(getRentalRecord(req.params.id, view))
+})
+
 router.get('/:id', authenticate, (req, res) => {
     try {
         const row = getBookingRow(req.params.id)

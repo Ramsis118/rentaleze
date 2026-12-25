@@ -262,6 +262,22 @@ class ApiClient {
         return this.request(`/helpdesk${path}`, { method, ...(body ? { body: JSON.stringify(body) } : {}) })
     }
 
+    // Rental records
+    getBookingRecord(id) { return this.request(`/bookings/${id}/record`) }
+    // Spreadsheet of every rental (admins). Returns a Blob to save.
+    async downloadRecordsCsv(params = {}) {
+        const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString()
+        const get = () => fetch(`${API_BASE}/helpdesk/records.csv${qs ? `?${qs}` : ''}`, { headers: { Authorization: `Bearer ${this.accessToken}` } })
+        let res = await get()
+        if (res.status === 401 && await this.refreshSession()) res = await get()
+        if (!res.ok) {
+            let msg = 'Export failed'
+            try { msg = (await res.json()).error || msg } catch { /* not JSON */ }
+            throw new Error(msg)
+        }
+        return res.blob()
+    }
+
     // Admin
     admin(path, options = {}) {
         const { method = 'GET', body } = options

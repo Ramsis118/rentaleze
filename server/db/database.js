@@ -82,7 +82,11 @@ function upgradeDatabase() {
         ['bookings', 'payment_status', 'TEXT'],   // none | authorized | captured | released | refunded
         ['bookings', 'owner_payout', 'REAL'],
         ['bookings', 'payout_status', 'TEXT'],    // waiting_for_owner | paid | failed
-        ['bookings', 'transfer_id', 'TEXT']
+        ['bookings', 'transfer_id', 'TEXT'],
+        ['bookings', 'number', 'INTEGER'],        // shown as RZB-100001
+        ['listings', 'number', 'INTEGER'],        // shown as RZI-100001
+        ['listings', 'serial_number', 'TEXT'],    // private: owner + staff (for insurance and claims)
+        ['listings', 'item_value', 'REAL']        // private: replacement value in USD
     ]
 
     for (const [table, name, type] of columns) {
@@ -99,7 +103,54 @@ function upgradeDatabase() {
         CREATE INDEX IF NOT EXISTS idx_shipments_tracking ON shipments(tracking_number);
     `)
     upgradeTrustTables()
+    upgradeRecordTables()
     console.log('✅ Database migrations checked')
+}
+
+// Short reference numbers for bookings (RZB-100001) and items (RZI-100001), and one insurance
+// policy per booking. Numbers are given out in order and never reused.
+function upgradeRecordTables() {
+    for (const t of ['bookings', 'listings']) {
+        const missing = db.prepare(`SELECT id FROM ${t} WHERE number IS NULL ORDER BY created_at, rowid`).all()
+        if (missing.length) {
+            let n = db.prepare(`SELECT COALESCE(MAX(number), 100000) AS n FROM ${t}`).get().n
+            const set = db.prepare(`UPDATE ${t} SET number = ? WHERE id = ?`)
+            db.transaction(() => { for (const r of missing) set.run(++n, r.id) })()
+        }
+        db.exec(`
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_${t}_number ON ${t}(number);
+            CREATE TRIGGER IF NOT EXISTS trg_${t}_number AFTER INSERT ON ${t} WHEN NEW.number IS NULL
+            BEGIN
+                UPDATE ${t} SET number = (SELECT COALESCE(MAX(number), 100000) + 1 FROM ${t}) WHERE id = NEW.id;
+            END;
+        `)
+    }
+    db.exec(`
+        CREATE TABLE IF NOT EXISTS insurance_policies (
+            id TEXT PRIMARY KEY,
+            booking_id TEXT NOT NULL UNIQUE,
+            provider TEXT,
+            policy_number TEXT,
+            coverage_amount REAL,
+            deductible REAL,
+            premium REAL,
+            paid_by TEXT,                     -- renter | owner | rentaleze
+            status TEXT DEFAULT 'active',     -- quoted | active | expired | cancelled
+            starts_on TEXT,
+            ends_on TEXT,
+            certificate_url TEXT,
+            claim_number TEXT,
+            claim_status TEXT,                -- filed | approved | denied | paid
+            notes TEXT,
+            updated_by TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (booking_id) REFERENCES bookings(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_insurance_policy_number ON insurance_policies(policy_number);
+        CREATE INDEX IF NOT EXISTS idx_insurance_claim_number ON insurance_policies(claim_number);
+        CREATE INDEX IF NOT EXISTS idx_listings_serial ON listings(serial_number);
+    `)
 }
 
 // Tables for check-in photos, damage claims and the admin audit log

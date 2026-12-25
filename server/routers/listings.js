@@ -7,6 +7,7 @@ import { UPLOADS_DIR } from '../utils/paths.js'
 import { authenticate, optionalAuth } from '../middleware/auth.js'
 import { CATEGORIES } from '../../src/data/listings.js'
 import { validatePackage, validateAddress, publicPackage, listingShipFrom } from '../services/shipping.js'
+import { itemNo } from '../services/rentalRecord.js'
 
 const router = Router()
 
@@ -57,6 +58,7 @@ export function toListing(row) {
         : `${row.u_first} ${row.u_last ? row.u_last[0] + '.' : ''}`.trim()
     return {
         id: row.id,
+        itemNumber: itemNo(row.number),
         ownerId: row.owner_id,
         title: row.title,
         description: row.description || '',
@@ -158,6 +160,19 @@ function validateListing(body, { partial = false } = {}) {
         }
     }
     if (!partial || has('instantBook')) out.instant_book = body.instantBook ? 1 : 0
+    if (!partial || has('serialNumber')) {
+        const serial = String(body.serialNumber ?? '').trim()
+        if (serial.length > 100) errors.push('Serial number must be under 100 characters')
+        out.serial_number = serial || null
+    }
+    if (!partial || has('itemValue')) {
+        if (body.itemValue === '' || body.itemValue == null) out.item_value = null
+        else {
+            const v = Number(body.itemValue)
+            if (!Number.isFinite(v) || v < 0 || v > 100000) errors.push('Replacement value must be between $0 and $100,000')
+            out.item_value = Math.round(v * 100) / 100
+        }
+    }
     if (!partial || has('images')) {
         const images = Array.isArray(body.images) ? body.images : []
         if (images.length > MAX_IMAGES) errors.push(`Up to ${MAX_IMAGES} photos allowed`)
@@ -201,8 +216,10 @@ function publishErrors(merged) {
 
 const PACKAGE_COLS = ['ship_weight_oz', 'ship_length_in', 'ship_width_in', 'ship_height_in']
 
-// The owner also sees their private ship-from address
-const forOwner = (listing, row) => ({ ...listing, shipFrom: listingShipFrom(row) })
+// Private to the owner: ship-from address, serial number, replacement value
+const forOwner = (listing, row) => ({
+    ...listing, shipFrom: listingShipFrom(row), serialNumber: row.serial_number || null, itemValue: row.item_value ?? null
+})
 
 // ─── Routes ─────────────────────────────────────────────────────────────────
 
@@ -311,12 +328,12 @@ router.post('/', authenticate, (req, res) => {
             db.prepare(`
                 INSERT INTO listings (id, owner_id, title, description, category, price_per_day, location, image,
                     owner_name, owner_avatar, badges, verified, shipping, instant_book, item_condition, status, is_demo,
-                    ship_weight_oz, ship_length_in, ship_width_in, ship_height_in, ship_from)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+                    ship_weight_oz, ship_length_in, ship_width_in, ship_height_in, ship_from, serial_number, item_value)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
             `).run(id, req.user.id, data.title, data.description, data.category, data.price_per_day, data.location,
                 data.images[0] || null, `${req.user.first_name} ${req.user.last_name?.[0] || ''}.`, req.user.avatar || null,
                 JSON.stringify(badges), data.shipping, data.instant_book, data.item_condition, data.status,
-                ...PACKAGE_COLS.map(c => data.package?.[c] ?? null), data.ship_from)
+                ...PACKAGE_COLS.map(c => data.package?.[c] ?? null), data.ship_from, data.serial_number, data.item_value)
 
             db.prepare(`
                 INSERT INTO listing_details (id, listing_id, images, includes, specs, rules, owner_since)
@@ -357,7 +374,7 @@ router.put('/:id', authenticate, (req, res) => {
         errors.push(...publishErrors(merged))
         if (errors.length) return res.status(400).json({ error: errors[0], errors })
 
-        const listingCols = ['title', 'description', 'category', 'price_per_day', 'location', 'shipping', 'instant_book', 'item_condition', 'status']
+        const listingCols = ['title', 'description', 'category', 'price_per_day', 'location', 'shipping', 'instant_book', 'item_condition', 'status', 'serial_number', 'item_value']
         const sets = []
         const vals = []
         for (const col of listingCols) {

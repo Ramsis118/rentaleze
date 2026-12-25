@@ -12,6 +12,8 @@ const EMPTY = {
     description: '',
     pricePerDay: '',
     condition: '',
+    serialNumber: '',
+    itemValue: '',
     location: '',
     shipping: false,
     instantBook: false,
@@ -78,6 +80,8 @@ export default function ListingFormPage() {
                     description: l.description || '',
                     pricePerDay: String(l.pricePerDay),
                     condition: l.condition || '',
+                    serialNumber: l.serialNumber || '',
+                    itemValue: l.itemValue != null ? String(l.itemValue) : '',
                     location: l.location || '',
                     shipping: l.shipping,
                     instantBook: l.instantBook,
@@ -160,6 +164,8 @@ export default function ListingFormPage() {
             description: form.description,
             pricePerDay: Number(form.pricePerDay),
             condition: form.condition || null,
+            serialNumber: form.serialNumber.trim() || null,
+            itemValue: form.itemValue === '' ? null : Number(form.itemValue),
             location: form.location,
             shipping: form.shipping,
             instantBook: form.instantBook,
@@ -254,6 +260,20 @@ export default function ListingFormPage() {
                         </select>
                     </Field>
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <Field label="Serial number (optional, private)">
+                        <input className="input-field" maxLength={100} value={form.serialNumber} onChange={set('serialNumber')} placeholder="e.g. SN 4H82-1190" />
+                    </Field>
+                    <Field label="Replacement value (optional, private)">
+                        <div className="relative">
+                            <span className="absolute left-4 top-1/2 -translate-y-1/2 text-rl-gray">$</span>
+                            <input className="input-field pl-8" type="number" min="0" max="100000" step="1"
+                                value={form.itemValue} onChange={set('itemValue')} placeholder="450" />
+                        </div>
+                    </Field>
+                </div>
+                <p className="text-xs text-rl-gray -mt-2">Only you and Rentaleze Support see these. They go on the rental record and help with insurance and damage claims.</p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <Field label="Daily price (USD)">

@@ -5,6 +5,7 @@ import { Link, Navigate, useSearchParams } from 'react-router-dom'
 import api from '../../api'
 import { useAuth } from '../../context/AuthContext'
 import { timeAgo } from '../../components/NotificationBell'
+import RentalRecord from '../../components/RentalRecord'
 
 const currency = (n) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(n || 0)
 const day = (s) => (s ? new Date(`${s}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '')
@@ -111,6 +112,7 @@ function BookingPanel({ b, go, onChanged, compact }) {
                 {b.payment && b.payment.status !== 'none' && <Row k="Payment" v={<Pill cls={PAYMENT_CLS[b.payment.status] || 'bg-rl-gray-4 text-rl-dark-3'}>{PAYMENT_LABELS[b.payment.status] || b.payment.status}</Pill>} />}
                 {!compact && b.payment?.ownerPayout != null && <Row k="Owner payout" v={`${currency(b.payment.ownerPayout)}${b.payment.payoutStatus ? ` · ${b.payment.payoutStatus.replace(/_/g, ' ')}` : ''}`} />}
                 {!compact && b.payment?.paymentIntentId && <Row k="Stripe payment" v={<span className="font-mono text-xs">{b.payment.paymentIntentId}</span>} />}
+                {b.bookingNumber && <Row k="Booking #" v={<span className="font-mono text-xs font-bold">{b.bookingNumber}</span>} />}
                 {!compact && <Row k="Booking ID" v={<span className="font-mono text-xs">{b.id}</span>} />}
                 {b.ownerNote && <Row k="Note" v={b.ownerNote} />}
             </div>
@@ -402,14 +404,22 @@ function CustomerView({ id, go }) {
     )
 }
 
+function RecordCard({ id, refreshKey }) {
+    const { data: record, setData, error } = useLoad(() => api.helpdesk(`/records/${id}`), [id, refreshKey])
+    if (!record) return error ? <Err msg={error} /> : <Spinner />
+    const saveInsurance = async (form) => setData(await api.helpdesk(`/bookings/${record.id}/insurance`, { method: 'PUT', body: form }))
+    return <div className="bg-white/60 border border-rl-gray-3 rounded-2xl p-4"><RentalRecord record={record} onSaveInsurance={saveInsurance} /></div>
+}
+
 function BookingView({ id, go }) {
     const { data: b, setData, error } = useLoad(() => api.helpdesk(`/bookings/${id}`), [id])
+    const [version, setVersion] = useState(0)
     if (!b) return error ? <Err msg={error} /> : <Spinner />
     return (
         <div className="space-y-4">
             <button onClick={() => go({})} className="text-xs text-rl-gray hover:text-rl-blue-600">← Queue</button>
             <div className="grid lg:grid-cols-[1fr_320px] gap-4">
-                <BookingPanel b={b} go={go} onChanged={nb => setData(d => ({ ...d, ...nb }))} />
+                <BookingPanel b={b} go={go} onChanged={nb => { setData(d => ({ ...d, ...nb })); setVersion(v => v + 1) }} />
                 <div className="space-y-4">
                     <Card title="Tickets about this booking">
                         {b.tickets.length === 0 ? <p className="text-sm text-rl-gray">None.</p> : b.tickets.map(t => (
@@ -419,6 +429,43 @@ function BookingView({ id, go }) {
                     <Card title="Staff activity"><Activity rows={b.activity} /></Card>
                 </div>
             </div>
+            <RecordCard id={id} refreshKey={version} />
+        </div>
+    )
+}
+
+// Admins: download every rental as a spreadsheet (opens in Excel / Google Sheets)
+function ExportRecords() {
+    const [open, setOpen] = useState(false)
+    const [range, setRange] = useState({ from: '', to: '', status: '' })
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState('')
+    const run = async () => {
+        setBusy(true); setError('')
+        try {
+            const blob = await api.downloadRecordsCsv(range)
+            const url = URL.createObjectURL(blob)
+            const a = document.createElement('a')
+            a.href = url
+            a.download = `rentaleze-rentals-${new Date().toISOString().slice(0, 10)}.csv`
+            a.click()
+            setTimeout(() => URL.revokeObjectURL(url), 1000)
+            setOpen(false)
+        } catch (e) { setError(e.message) } finally { setBusy(false) }
+    }
+    if (!open) return <button onClick={() => setOpen(true)} className="btn-outline text-sm px-3">Export rentals</button>
+    return (
+        <div className="flex flex-wrap items-end gap-2 bg-white border border-rl-gray-3 rounded-lg p-2">
+            <label className="text-xs text-rl-gray">From<input type="date" className="input-field py-1 text-sm block" value={range.from} onChange={e => setRange(r => ({ ...r, from: e.target.value }))} /></label>
+            <label className="text-xs text-rl-gray">To<input type="date" className="input-field py-1 text-sm block" value={range.to} onChange={e => setRange(r => ({ ...r, to: e.target.value }))} /></label>
+            <label className="text-xs text-rl-gray">Status
+                <select className="input-field py-1 text-sm block" value={range.status} onChange={e => setRange(r => ({ ...r, status: e.target.value }))}>
+                    <option value="">All</option>{['requested', 'accepted', 'active', 'completed', 'cancelled', 'declined'].map(s => <option key={s} value={s}>{s}</option>)}
+                </select>
+            </label>
+            <button onClick={run} disabled={busy} className="btn-primary text-sm py-1.5 disabled:opacity-60">{busy ? 'Preparing…' : 'Download'}</button>
+            <button onClick={() => setOpen(false)} className="text-xs text-rl-gray">Cancel</button>
+            {error && <p className="text-xs text-red-600 w-full">{error}</p>}
         </div>
     )
 }
@@ -435,7 +482,7 @@ function SearchResults({ q, go }) {
                 <button key={u.id} onClick={() => go({ customer: u.id })} className="w-full text-left py-1.5 text-sm flex gap-2 hover:bg-rl-gray-4 px-1 rounded"><span className="font-semibold flex-1">{u.name}</span><span className="text-rl-gray">{u.email}</span>{u.suspended && <Pill cls="bg-red-600 text-white">Suspended</Pill>}</button>
             ))}</Card>}
             {data.bookings.length > 0 && <Card title="Bookings">{data.bookings.map(b => (
-                <button key={b.id} onClick={() => go({ booking: b.id })} className="w-full text-left py-1.5 text-sm flex gap-2 hover:bg-rl-gray-4 px-1 rounded"><span className="font-semibold flex-1 truncate">{b.title}</span><span className="text-xs text-rl-gray">{b.renter.name} ← {b.owner.name} · {day(b.startDate)}</span><Pill cls={BOOKING_CLS[b.status] || ''}>{b.status}</Pill></button>
+                <button key={b.id} onClick={() => go({ booking: b.id })} className="w-full text-left py-1.5 text-sm flex gap-2 hover:bg-rl-gray-4 px-1 rounded">{b.bookingNumber && <span className="font-mono text-xs text-rl-gray-2">{b.bookingNumber}</span>}<span className="font-semibold flex-1 truncate">{b.title}</span><span className="text-xs text-rl-gray">{b.renter.name} ← {b.owner.name} · {day(b.startDate)}</span><Pill cls={BOOKING_CLS[b.status] || ''}>{b.status}</Pill></button>
             ))}</Card>}
             {data.tickets.length > 0 && <Card title="Tickets">{data.tickets.map(t => (
                 <button key={t.id} onClick={() => go({ ticket: t.id })} className="w-full text-left py-1.5 text-sm flex gap-2 hover:bg-rl-gray-4 px-1 rounded"><span className="text-xs text-rl-gray-2 w-12">#{t.number}</span><span className="flex-1 truncate">{t.subject}</span><Pill cls={STATUS_CLS[t.status]}>{t.status}</Pill></button>
@@ -528,8 +575,9 @@ export default function HelpDeskPage() {
                         <h1 className="text-2xl font-extrabold text-rl-dark">Help desk</h1>
                         {summary && <p className="text-sm text-rl-gray">{summary.open} open · {summary.urgent} high/urgent · {summary.unassigned} unassigned · {summary.solvedToday} solved today{summary.oldestOpenAt ? ` · oldest open ${timeAgo(summary.oldestOpenAt)}` : ''}</p>}
                     </div>
+                    {summary?.me?.isAdmin && <ExportRecords />}
                     <form onSubmit={e => { e.preventDefault(); if (search.trim().length >= 2) setParams({ q: search.trim() }) }} className="flex gap-2 w-full sm:w-auto">
-                        <input className="input-field py-2 text-sm sm:w-80" value={search} onChange={e => setSearch(e.target.value)} placeholder="Find a customer, booking, tracking # or #ticket" />
+                        <input className="input-field py-2 text-sm sm:w-80" value={search} onChange={e => setSearch(e.target.value)} placeholder="Customer, RZB-/RZI- #, tracking, policy # or #ticket" />
                         <button className="btn-primary text-sm px-4">Search</button>
                     </form>
                 </div>

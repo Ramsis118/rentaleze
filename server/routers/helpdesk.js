@@ -8,6 +8,7 @@ import { safeNotify, bookingEvent } from '../services/notify.js'
 import { generateLabelsForBooking, voidLabelsForBooking, getShipments } from '../services/shipping.js'
 import { sendPasswordReset } from './auth.js'
 import { releasePayment, refundPayment } from '../services/bookingPayments.js'
+import { getRentalRecord, findBookingId, validatePolicy, savePolicy, recordsCsv, bookingNo, parseItemNo } from '../services/rentalRecord.js'
 import { createTicket, toTicket, ticketMessages, CATEGORIES, PRIORITIES, STATUSES } from './support.js'
 
 const router = Router()
@@ -208,7 +209,7 @@ const BOOKING_SELECT = `
     FROM bookings b JOIN listings l ON l.id = b.listing_id JOIN users r ON r.id = b.user_id JOIN users o ON o.id = l.owner_id`
 
 const toBookingSummary = (b) => ({
-    id: b.id, title: b.title, status: b.status, fulfillment: b.fulfillment, startDate: b.start_date, endDate: b.end_date,
+    id: b.id, bookingNumber: bookingNo(b.number), title: b.title, status: b.status, fulfillment: b.fulfillment, startDate: b.start_date, endDate: b.end_date,
     total: b.total, shippingFee: b.shipping_fee, createdAt: b.created_at,
     renter: { id: b.user_id, name: name(b.r_first, b.r_last), email: b.r_email },
     owner: { id: b.owner_id, name: name(b.o_first, b.o_last), email: b.o_email }
@@ -246,9 +247,15 @@ router.get('/search', (req, res) => {
         WHERE COALESCE(is_demo, 0) = 0 AND (lower(email) LIKE ? OR lower(first_name || ' ' || last_name) LIKE ? ${digits.length >= 4 ? 'OR phone LIKE ?' : ''})
         ORDER BY created_at DESC LIMIT 10`).all(like(q), like(q), ...(digits.length >= 4 ? [`%${digits}%`] : []))
         .map(u => ({ id: u.id, email: u.email, name: name(u.first_name, u.last_name), phone: u.phone, suspended: !!u.suspended }))
+    // Bookings: booking # (RZB-…), item # (RZI-…), id, item title, tracking #, serial #, insurance policy or claim #
+    const exact = findBookingId(q)
+    const itemNum = parseItemNo(q)
     const bookings = db.prepare(`${BOOKING_SELECT}
-        WHERE b.id LIKE ? OR lower(l.title) LIKE ? OR b.id IN (SELECT booking_id FROM shipments WHERE tracking_number = ?)
-        ORDER BY b.created_at DESC LIMIT 10`).all(`${q}%`, like(q), q).map(toBookingSummary)
+        WHERE b.id = ? OR b.id LIKE ? OR lower(l.title) LIKE ? OR l.number = ? OR (l.serial_number IS NOT NULL AND lower(l.serial_number) = lower(?))
+           OR b.id IN (SELECT booking_id FROM shipments WHERE tracking_number = ?)
+           OR b.id IN (SELECT booking_id FROM insurance_policies WHERE policy_number = ? OR claim_number = ?)
+        ORDER BY (b.id = ?) DESC, b.created_at DESC LIMIT 10`)
+        .all(exact || '', `${q}%`, like(q), itemNum || -1, q, q, q, q, exact || '').map(toBookingSummary)
     const num = q.replace(/^#/, '')
     const tickets = db.prepare(`SELECT * FROM support_tickets WHERE CAST(number AS TEXT) = ? OR lower(subject) LIKE ? ORDER BY updated_at DESC LIMIT 10`)
         .all(num, like(q)).map(t => toTicket(t))
@@ -292,6 +299,38 @@ router.get('/bookings/:id', (req, res) => {
 const noteOnTickets = (bookingId, userId, text) => {
     for (const t of db.prepare(`SELECT id FROM support_tickets WHERE booking_id = ? AND status IN ('open', 'pending')`).all(bookingId)) systemNote(t.id, userId, text)
 }
+
+// ─── Rental records: everything about one rental in one place ───
+// Spreadsheet of every rental (admins only: it holds contact details for everyone)
+router.get('/records.csv', (req, res, next) => (isAdmin(req.user) ? next() : res.status(403).json({ error: 'Admins only' })), (req, res) => {
+    const { csv, count } = recordsCsv({ from: req.query.from, to: req.query.to, status: req.query.status })
+    audit(req, 'support_export_records', 'booking', 'all', { count, from: req.query.from || null, to: req.query.to || null, status: req.query.status || null })
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8')
+    res.setHeader('Content-Disposition', `attachment; filename="rentaleze-rentals-${new Date().toISOString().slice(0, 10)}.csv"`)
+    res.setHeader('Cache-Control', 'no-store')
+    res.send(`\uFEFF${csv}`)   // BOM so Excel reads it as UTF-8
+})
+
+// Open a record by booking #, booking id, tracking #, or insurance policy / claim #
+router.get('/records/:ref', (req, res) => {
+    const id = findBookingId(req.params.ref)
+    if (!id) return res.status(404).json({ error: 'No rental matches that number.' })
+    res.json(getRentalRecord(id, 'staff'))
+})
+
+router.put('/bookings/:id/insurance', (req, res) => {
+    const b = db.prepare('SELECT id, number FROM bookings WHERE id = ?').get(req.params.id)
+    if (!b) return res.status(404).json({ error: 'Booking not found' })
+    const { errors, data } = validatePolicy(req.body)
+    if (errors.length) return res.status(400).json({ error: errors[0], errors })
+    const before = db.prepare('SELECT policy_number, status, claim_number, claim_status FROM insurance_policies WHERE booking_id = ?').get(b.id)
+    savePolicy(b.id, data, req.user.id)
+    audit(req, 'support_update_insurance', 'booking', b.id, {
+        policy: data.policy_number, status: data.status, claim: data.claim_number, claimStatus: data.claim_status, before: before || null
+    })
+    noteOnTickets(b.id, req.user.id, `Insurance updated by ${req.user.first_name}: ${data.provider || 'insurer'} policy ${data.policy_number || '(none)'} — ${data.status}${data.claim_number ? `, claim ${data.claim_number} ${data.claim_status || ''}` : ''}`)
+    res.json(getRentalRecord(b.id, 'staff'))
+})
 
 router.post('/bookings/:id/cancel', async (req, res) => {
     const reason = requireReason(req, res); if (!reason) return

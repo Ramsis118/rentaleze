@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import api from '../../api'
 import { useAuth } from '../../context/AuthContext'
+import RentalRecord from '../../components/RentalRecord'
 
 const currency = (n) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(n || 0)
 const day = (s) => new Date(`${s}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
@@ -249,6 +250,20 @@ function ClaimForm({ data, onUpdated, onCancel }) {
     )
 }
 
+// Booking #, item #, tracking, insurance and timeline in one place
+function RecordSection({ bookingId }) {
+    const [record, setRecord] = useState(null)
+    const [error, setError] = useState('')
+    useEffect(() => { api.getBookingRecord(bookingId).then(setRecord).catch(err => setError(err.message)) }, [bookingId])
+    if (error) return <p className="text-sm text-red-600">{error}</p>
+    if (!record) return null
+    return (
+        <section className="border border-rl-gray-3 rounded-2xl p-5 sm:p-6 bg-rl-gray-4/40">
+            <RentalRecord record={record} />
+        </section>
+    )
+}
+
 export default function BookingDetailPage() {
     const { id } = useParams()
     const [data, setData] = useState(null)
@@ -287,6 +302,8 @@ export default function BookingDetailPage() {
                     </div>
                 </div>
             </div>
+
+            <RecordSection bookingId={booking.id} />
 
             <Section title="Condition photos"
                 subtitle={`Take photos at pickup and return so you and ${other} both have a record of the item's condition. Only the two of you and Rentaleze Support can see them.`}>
