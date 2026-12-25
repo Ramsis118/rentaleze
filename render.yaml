@@ -37,3 +37,8 @@ services:
       # Used to download the waitlist as CSV (header x-admin-token)
       - key: ADMIN_TOKEN
         generateValue: true
+      # Stripe (sandbox sk_test_ keys until launch; payments stay off while empty)
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false

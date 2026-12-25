@@ -79,7 +79,10 @@ class ApiClient {
         }
 
         if (!response.ok) {
-            throw new Error(data.error || 'Request failed')
+            const err = new Error(data.error || 'Request failed')
+            err.status = response.status
+            err.data = data
+            throw err
         }
 
         return data
@@ -194,6 +197,32 @@ class ApiClient {
 
     async cancelBooking(id) {
         return this.bookingAction(id, 'cancel')
+    }
+
+    // ─── Payments (Stripe) ───
+    async getPaymentsConfig() {
+        return this.request('/payments/config')
+    }
+
+    // Returns { url } of a new Stripe Checkout page for an unpaid booking
+    async payBooking(id) {
+        return this.request(`/payments/bookings/${id}/checkout`, { method: 'POST' })
+    }
+
+    async syncBookingPayment(id) {
+        return this.request(`/payments/bookings/${id}/sync`, { method: 'POST' })
+    }
+
+    async getPayoutStatus() {
+        return this.request('/payments/connect/status')
+    }
+
+    async startPayoutSetup() {
+        return this.request('/payments/connect/onboard', { method: 'POST' })
+    }
+
+    async openPayoutDashboard() {
+        return this.request('/payments/connect/dashboard', { method: 'POST' })
     }
 }
 

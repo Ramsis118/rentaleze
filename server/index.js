@@ -11,7 +11,7 @@ import authRoutes from './routers/auth.js'
 import listingsRoutes from './routers/listings.js'
 import bookingsRoutes from './routers/bookings.js'
 import usersRoutes from './routers/users.js'
-import paymentsRoutes from './routers/payments.js'
+import paymentsRoutes, { stripeWebhook } from './routers/payments.js'
 import messagesRoutes from './routers/messages.js'
 import waitlistRoutes from './routers/waitlist.js'
 import { siteRouting } from './middleware/siteRouting.js'
@@ -50,6 +50,9 @@ const limiter = rateLimit({
     max: 500 // per IP per window; browsing with filters makes many small requests
 })
 app.use('/api/', limiter)
+
+// Stripe webhook needs the raw body to check its signature, so it goes before express.json()
+app.post('/api/payments/webhook', express.raw({ type: 'application/json' }), stripeWebhook)
 
 // Body parsing
 app.use(express.json())

@@ -193,10 +193,16 @@ function BookingCard({ listing }) {
 
   const msPerDay = 86400000
   const days = Math.max(1, Math.round((new Date(endDate) - new Date(startDate)) / msPerDay))
-  const rentalTotal = days * listing.pricePerDay
-  const serviceFee = Math.round(rentalTotal * 0.12)
-  const total = rentalTotal + serviceFee
+  // Same math as the server (to the cent)
+  const cents = (n) => Math.round(n * 100) / 100
+  const rentalTotal = cents(days * listing.pricePerDay)
+  const serviceFee = cents(rentalTotal * 0.12)
+  const total = cents(rentalTotal + serviceFee)
   const instantBook = listing.instantBook
+  const [paymentsOn, setPaymentsOn] = useState(false)
+  useEffect(() => {
+    api.getPaymentsConfig().then(c => setPaymentsOn(!!c.enabled)).catch(() => {})
+  }, [])
 
   const handleBook = async () => {
     setBookingError('')
@@ -211,10 +217,14 @@ function BookingCard({ listing }) {
     setSubmitting(true)
     try {
       const booking = await api.createBooking({ listingId: listing.id, startDate, endDate, fulfillment: 'pickup' })
+      if (booking.checkoutUrl) {
+        window.location.assign(booking.checkoutUrl)   // Stripe-hosted payment page
+        return
+      }
       setBooked(booking.status)
+      setSubmitting(false)
     } catch (err) {
       setBookingError(err.message)
-    } finally {
       setSubmitting(false)
     }
   }
@@ -303,15 +313,15 @@ function BookingCard({ listing }) {
         <div className="space-y-2 pt-1">
           <div className="flex justify-between text-sm">
             <span className="text-rl-gray">${listing.pricePerDay} × {days} day{days !== 1 ? 's' : ''}</span>
-            <span className="text-rl-dark font-medium">${rentalTotal}</span>
+            <span className="text-rl-dark font-medium">${rentalTotal.toFixed(2)}</span>
           </div>
           <div className="flex justify-between text-sm">
             <span className="text-rl-gray">Service fee</span>
-            <span className="text-rl-dark font-medium">${serviceFee}</span>
+            <span className="text-rl-dark font-medium">${serviceFee.toFixed(2)}</span>
           </div>
           <div className="flex justify-between font-bold pt-2 border-t border-rl-gray-3">
             <span className="text-rl-dark">Total</span>
-            <span className="text-rl-dark">${total}</span>
+            <span className="text-rl-dark">${total.toFixed(2)}</span>
           </div>
         </div>
 
@@ -326,7 +336,9 @@ function BookingCard({ listing }) {
             disabled={submitting}
             className="btn-primary w-full py-3 text-sm font-bold justify-center disabled:opacity-60"
           >
-            {submitting ? 'Sending request…' : (instantBook ? '⚡ Book Instantly' : '→ Request to Book')}
+            {submitting
+              ? (paymentsOn ? 'Opening secure checkout…' : 'Sending request…')
+              : (instantBook ? '⚡ Book Instantly' : '→ Request to Book')}
           </button>
         )}
 
@@ -340,7 +352,11 @@ function BookingCard({ listing }) {
         )}
 
         <p className="text-xs text-center text-rl-gray-2">
-          You won't be charged yet — payments are not live.
+          {paymentsOn
+            ? (instantBook
+              ? 'You pay securely with Stripe. Free cancellation before your start date.'
+              : "Your card is held, not charged, until the owner accepts. If they decline, the hold is released.")
+            : "You won't be charged yet — payments are not live."}
         </p>
 
         {/* Contact owner */}

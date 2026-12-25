@@ -2,8 +2,14 @@ import { Router } from 'express'
 import { v4 as uuidv4 } from 'uuid'
 import db from '../db/database.js'
 import { authenticate } from '../middleware/auth.js'
+import { paymentsEnabled, OWNER_FEE } from '../utils/stripe.js'
+import { createCheckout, capturePayment, releasePayment, refundPayment, expireCheckout, payOwner } from '../services/bookingPayments.js'
 
 const router = Router()
+
+// With Stripe on, every booking starts as "awaiting_payment" until the renter's card is held
+// at Checkout (see services/bookingPayments.js). Owners never see unpaid bookings.
+const HIDDEN_FROM_OWNER = ['awaiting_payment', 'expired']
 
 // ─── Booking lifecycle ──────────────────────────────────────────────────────
 //   requested ──accept──▶ accepted ──pickup──▶ active ──return──▶ completed
@@ -84,6 +90,9 @@ function toBooking(row, viewerId) {
         ownerName: isDemo ? row.owner_name : `${row.owner_first_name} ${row.owner_last_name?.[0] || ''}.`,
         renterName: `${row.renter_first_name} ${row.renter_last_name?.[0] || ''}.`,
         renterAvatar: row.renter_avatar || null,
+        paymentStatus: row.payment_status || 'none',
+        ownerPayout: role === 'owner' ? (row.owner_payout ?? row.base_total) : undefined,
+        payoutStatus: role === 'owner' ? (row.payout_status || null) : undefined,
         actions: allowedActions(row, viewerId)
     }
 }
@@ -95,6 +104,7 @@ function allowedActions(row, viewerId) {
     const status = row.status === 'pending' ? 'requested' : row.status
     const started = todayUTC() >= row.start_date
     const out = []
+    if (status === 'awaiting_payment') return isRenter ? ['pay', 'cancel'] : []
     if (isOwner && status === 'requested') out.push('accept', 'decline')
     if ((isOwner || isRenter) && (status === 'requested' || (status === 'accepted' && !started))) out.push('cancel')
     if (isOwner && status === 'accepted') out.push('pickup')
@@ -107,7 +117,7 @@ const getBookingRow = (id) => db.prepare(`${BOOKING_SELECT} WHERE b.id = ?`).get
 // ─── Routes ─────────────────────────────────────────────────────────────────
 
 // Create a booking request (or an instant booking)
-router.post('/', authenticate, (req, res) => {
+router.post('/', authenticate, async (req, res) => {
     try {
         const { listingId, startDate, endDate, qty, fulfillment, intendedUse, shippingAddress, shippingCity, shippingState, shippingZip } = req.body || {}
         if (!listingId) return res.status(400).json({ error: 'Missing listing.' })
@@ -134,24 +144,47 @@ router.post('/', authenticate, (req, res) => {
         `).get(listing.id, req.user.id, endDate, startDate)
         if (open) return res.status(409).json({ error: 'You already have a request for these dates.' })
 
+        // An earlier unfinished checkout for the same item and dates is replaced by this one
+        const stale = db.prepare(`SELECT * FROM bookings WHERE listing_id = ? AND user_id = ? AND status = 'awaiting_payment'
+            AND start_date < ? AND end_date > ?`).all(listing.id, req.user.id, endDate, startDate)
+        for (const s of stale) {
+            await expireCheckout(s)
+            db.prepare(`UPDATE bookings SET status = 'expired', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'awaiting_payment'`).run(s.id)
+        }
+
         const quantity = Math.min(Math.max(parseInt(qty, 10) || 1, 1), 20)
         const ship = fulfillment === 'shipping' && listing.shipping ? 'shipping' : 'pickup'
         const baseTotal = money(days * listing.price_per_day * quantity)
         const serviceFee = money(baseTotal * RENTER_SERVICE_FEE)
         const shippingFee = ship === 'shipping' ? SHIPPING_FEE : 0
         const total = money(baseTotal + serviceFee + shippingFee)
-        const status = listing.instant_book ? 'accepted' : 'requested'
+        // Owner gets the rental price minus the owner fee, plus shipping (they ship it)
+        const ownerPayout = money(baseTotal * (1 - OWNER_FEE) + shippingFee)
+        const status = paymentsEnabled ? 'awaiting_payment' : (listing.instant_book ? 'accepted' : 'requested')
 
         const bookingId = uuidv4()
         db.prepare(`
             INSERT INTO bookings (id, listing_id, user_id, start_date, end_date, days, qty, fulfillment, base_total, insurance,
-                service_fee, shipping_fee, total, status, intended_use, shipping_address, shipping_city, shipping_state, shipping_zip, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                service_fee, shipping_fee, total, status, intended_use, shipping_address, shipping_city, shipping_state, shipping_zip,
+                owner_payout, payment_status, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', CURRENT_TIMESTAMP)
         `).run(bookingId, listing.id, req.user.id, startDate, endDate, days, quantity, ship, baseTotal, serviceFee, shippingFee,
             total, status, String(intendedUse || '').slice(0, 500), String(shippingAddress || '').slice(0, 200),
-            String(shippingCity || '').slice(0, 80), String(shippingState || '').slice(0, 40), String(shippingZip || '').slice(0, 10))
+            String(shippingCity || '').slice(0, 80), String(shippingState || '').slice(0, 40), String(shippingZip || '').slice(0, 10),
+            ownerPayout)
 
-        res.status(201).json(toBooking(getBookingRow(bookingId), req.user.id))
+        let checkoutUrl = null
+        if (paymentsEnabled) {
+            try {
+                checkoutUrl = await createCheckout({ ...db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId), title: listing.title }, req)
+            } catch (err) {
+                console.error('Checkout create error:', err.message)
+                db.prepare('DELETE FROM bookings WHERE id = ?').run(bookingId)
+                return res.status(502).json({ error: "We couldn't open the payment page. Please try again." })
+            }
+        }
+
+        res.status(201).json({ ...toBooking(getBookingRow(bookingId), req.user.id), checkoutUrl })
     } catch (error) {
         console.error('Create booking error:', error)
         res.status(500).json({ error: 'Failed to create booking' })
@@ -161,7 +194,7 @@ router.post('/', authenticate, (req, res) => {
 // Bookings I made (as renter)
 router.get('/my', authenticate, (req, res) => {
     try {
-        const rows = db.prepare(`${BOOKING_SELECT} WHERE b.user_id = ? ORDER BY b.start_date DESC, b.created_at DESC`).all(req.user.id)
+        const rows = db.prepare(`${BOOKING_SELECT} WHERE b.user_id = ? AND b.status != 'expired' ORDER BY b.start_date DESC, b.created_at DESC`).all(req.user.id)
         res.json(rows.map(r => toBooking(r, req.user.id)))
     } catch (error) {
         console.error('Get bookings error:', error)
@@ -172,8 +205,10 @@ router.get('/my', authenticate, (req, res) => {
 // Bookings on my items (as owner)
 router.get('/rentals', authenticate, (req, res) => {
     try {
-        const rows = db.prepare(`${BOOKING_SELECT} WHERE l.owner_id = ? ORDER BY
-            CASE WHEN b.status IN ('requested','pending') THEN 0 ELSE 1 END, b.start_date DESC`).all(req.user.id)
+        // Also hide bookings the renter dropped before paying (they never reached the owner)
+        const rows = db.prepare(`${BOOKING_SELECT} WHERE l.owner_id = ? AND b.status NOT IN (${HIDDEN_FROM_OWNER.map(() => '?').join(',')})
+            AND NOT (b.status = 'cancelled' AND b.checkout_session_id IS NOT NULL AND b.payment_intent_id IS NULL)
+            ORDER BY CASE WHEN b.status IN ('requested','pending') THEN 0 ELSE 1 END, b.start_date DESC`).all(req.user.id, ...HIDDEN_FROM_OWNER)
         res.json(rows.map(r => toBooking(r, req.user.id)))
     } catch (error) {
         console.error('Get rentals error:', error)
@@ -203,7 +238,7 @@ const TRANSITIONS = {
     return: 'completed'
 }
 
-router.put('/:id/:action', authenticate, (req, res) => {
+router.put('/:id/:action', authenticate, async (req, res) => {
     try {
         const { action } = req.params
         if (!TRANSITIONS[action]) return res.status(404).json({ error: 'Not found' })
@@ -228,6 +263,23 @@ router.put('/:id/:action', authenticate, (req, res) => {
             WHERE id = ? AND status = ?
         `).run(TRANSITIONS[action], cancelledBy, note, row.id, row.status)
         if (result.changes === 0) return res.status(409).json({ error: 'This booking was just updated. Please refresh.' })
+
+        // Money follows the status change (the status was claimed above, so this runs once)
+        if (action === 'accept') {
+            const charged = await capturePayment(row)
+            if (!charged.ok) {
+                // Undo the accept: an expired hold ends the request, any other error lets the owner retry
+                db.prepare(`UPDATE bookings SET status = ?, cancelled_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+                    .run(charged.expired ? 'cancelled' : row.status, charged.expired ? 'system' : row.cancelled_by, row.id)
+                return res.status(402).json({ error: charged.error, booking: toBooking(getBookingRow(row.id), req.user.id) })
+            }
+        } else if (action === 'decline' || action === 'cancel') {
+            if (row.status === 'awaiting_payment') await expireCheckout(row)
+            await releasePayment(row)   // only acts on a held (uncaptured) card
+            await refundPayment(row)    // only acts on a captured payment
+        } else if (action === 'return') {
+            await payOwner(row.id).catch(err => console.error('Payout error:', err.message))
+        }
 
         res.json(toBooking(getBookingRow(row.id), req.user.id))
     } catch (error) {

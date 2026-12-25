@@ -43,7 +43,17 @@ function upgradeDatabase() {
         ['users', 'is_demo', 'INTEGER DEFAULT 0'],
         ['bookings', 'updated_at', 'TEXT'],
         ['bookings', 'cancelled_by', 'TEXT'],
-        ['bookings', 'owner_note', 'TEXT']
+        ['bookings', 'owner_note', 'TEXT'],
+        // Stripe
+        ['users', 'stripe_customer_id', 'TEXT'],
+        ['users', 'stripe_account_id', 'TEXT'],
+        ['bookings', 'checkout_session_id', 'TEXT'],
+        ['bookings', 'payment_intent_id', 'TEXT'],
+        ['bookings', 'charge_id', 'TEXT'],
+        ['bookings', 'payment_status', 'TEXT'],   // none | authorized | captured | released | refunded
+        ['bookings', 'owner_payout', 'REAL'],
+        ['bookings', 'payout_status', 'TEXT'],    // waiting_for_owner | paid | failed
+        ['bookings', 'transfer_id', 'TEXT']
     ]
 
     for (const [table, name, type] of columns) {
