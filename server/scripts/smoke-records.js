@@ -69,7 +69,7 @@ async function main() {
 
     console.log('Item numbers and private item details')
     let r = await call('POST', '/listings', { token: owner.token, body: {
-        title: 'Pressure washer', category: 'tools', pricePerDay: 30, location: 'Atlanta, GA', images: ['https://example.com/a.jpg'],
+        title: 'Pressure washer', category: 'tools', pricePerDay: 30, location: 'Atlanta, GA', pickupZip: '30303', images: ['https://example.com/a.jpg'],
         shipping: true, status: 'active', package: pkg, shipFrom, serialNumber: 'PW-88213-X', itemValue: 450 } })
     check('listing created', r.status === 201, JSON.stringify(r.data))
     const listing = r.data
@@ -78,7 +78,7 @@ async function main() {
     r = await call('GET', `/listings/${listing.id}`, { token: renter.token })
     check('renters see the item number but not serial or value', r.data.itemNumber === listing.itemNumber && r.data.serialNumber === undefined && r.data.itemValue === undefined)
     r = await call('POST', '/listings', { token: owner.token, body: {
-        title: 'Ladder', category: 'tools', pricePerDay: 15, location: 'Atlanta, GA', images: ['https://example.com/b.jpg'], status: 'active' } })
+        title: 'Ladder', category: 'tools', pricePerDay: 15, location: 'Atlanta, GA', pickupZip: '30303', images: ['https://example.com/b.jpg'], status: 'active' } })
     const ladder = r.data
     const n1 = Number(listing.itemNumber.slice(4)); const n2 = Number(String(r.data.itemNumber).slice(4))
     check('item numbers count up', n2 === n1 + 1, `${listing.itemNumber} → ${r.data.itemNumber}`)

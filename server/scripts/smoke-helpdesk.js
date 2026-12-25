@@ -110,7 +110,7 @@ async function main() {
 
     console.log('Booking triggers')
     const listing = (await call('POST', '/listings', { token: owner.token, body: {
-        title: 'Pressure washer', category: 'tools', pricePerDay: 30, location: 'Atlanta, GA', images: ['https://example.com/a.jpg'], status: 'active'
+        title: 'Pressure washer', category: 'tools', pricePerDay: 30, location: 'Atlanta, GA', pickupZip: '30303', images: ['https://example.com/a.jpg'], status: 'active'
     } })).data
     r = await call('POST', '/bookings', { token: renter.token, body: { listingId: listing.id, startDate: isoDay(5), endDate: isoDay(7) } })
     check('booking requested', r.status === 201, JSON.stringify(r.data))
@@ -143,7 +143,7 @@ async function main() {
 
     console.log('Shipping triggers')
     const shipListing = (await call('POST', '/listings', { token: owner.token, body: {
-        title: 'Camera kit', category: 'cameras', pricePerDay: 40, location: 'Atlanta, GA', images: ['https://example.com/c.jpg'], status: 'active',
+        title: 'Camera kit', category: 'cameras', pricePerDay: 40, location: 'Atlanta, GA', pickupZip: '30303', images: ['https://example.com/c.jpg'], status: 'active',
         shipping: true, instantBook: true, package: { lengthIn: 14, widthIn: 10, heightIn: 8, weightLb: 6 },
         shipFrom: { name: 'Olivia', phone: '4045550102', line1: '1 Peachtree St', city: 'Atlanta', state: 'GA', zip: '30303' }
     } })).data

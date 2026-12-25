@@ -7,6 +7,7 @@ import { requireAdmin } from '../middleware/auth.js'
 import { claimWithEvents, addClaimEvent, listPhotos, trustSummary } from './bookingTrust.js'
 import { identityStripe } from '../services/identity.js'
 import { safeNotify } from '../services/notify.js'
+import { collectClaim } from '../services/moneyRules.js'
 
 const router = Router()
 router.use(requireAdmin)
@@ -130,6 +131,19 @@ router.put('/users/:id/verification', (req, res) => {
     res.json({ ok: true })
 })
 
+// Business billing: approve someone to pay by invoice (net terms), or turn it off
+router.put('/users/:id/billing', (req, res) => {
+    const u = db.prepare('SELECT id FROM users WHERE id = ?').get(req.params.id)
+    if (!u) return res.status(404).json({ error: 'User not found' })
+    const terms = req.body?.invoiceTermsDays == null || req.body.invoiceTermsDays === '' ? null : parseInt(req.body.invoiceTermsDays, 10)
+    if (terms != null && ![7, 15, 30, 45, 60].includes(terms)) return res.status(400).json({ error: 'Invoice terms must be 7, 15, 30, 45 or 60 days.' })
+    const company = String(req.body?.companyName || '').trim().slice(0, 120) || null
+    if (terms && !company) return res.status(400).json({ error: 'Add the company name for invoice billing.' })
+    db.prepare('UPDATE users SET invoice_terms_days = ?, company_name = ? WHERE id = ?').run(terms, company, u.id)
+    audit(req, terms ? 'billing_invoice_on' : 'billing_invoice_off', 'user', u.id, { terms, company })
+    res.json({ ok: true, invoiceTermsDays: terms, companyName: company })
+})
+
 // Suspend / reinstate. Suspending also pauses the person's live listings.
 router.put('/users/:id/suspend', (req, res) => {
     const u = db.prepare('SELECT id, role FROM users WHERE id = ?').get(req.params.id)
@@ -238,7 +252,7 @@ router.get('/claims/:id', (req, res) => {
 })
 
 // Move a claim along. status: under_review | resolved | rejected ; amountApproved for resolved
-router.put('/claims/:id', (req, res) => {
+router.put('/claims/:id', async (req, res) => {
     const claim = db.prepare('SELECT * FROM claims WHERE id = ?').get(req.params.id)
     if (!claim) return res.status(404).json({ error: 'Claim not found' })
     const status = req.body?.status
@@ -259,9 +273,22 @@ router.put('/claims/:id', (req, res) => {
     })()
     audit(req, `claim_${status}`, 'claim', claim.id, { amountApproved: approved, note })
 
-    // TODO(payments): when Stripe payments land, collect `approved` here —
-    // capture from the renter's deposit hold or send a Stripe invoice — and pay it to the filer.
-    res.json({ claim: claimWithEvents(db.prepare('SELECT * FROM claims WHERE id = ?').get(claim.id)) })
+    // Approved money moves now: the renter's saved card up to the deposit, an invoice for the rest,
+    // the owner paid as it's collected (or the renter refunded, for a claim against the owner)
+    let collection = null
+    if (status === 'resolved' && approved > 0) {
+        collection = await collectClaim(claim.id).catch(err => { console.error('Claim collection error:', err.message); return { status: 'failed' } })
+        const msg = {
+            paid: `Collected $${approved.toFixed(2)} from the renter's card on file. The owner is paid as Stripe settles it.`,
+            partly_paid: `Charged $${(collection?.card || 0).toFixed(2)} to the renter's card (the deposit). The remaining $${(collection?.invoiced || 0).toFixed(2)} was sent as an invoice.`,
+            invoiced: `The renter's card couldn't be charged, so a $${approved.toFixed(2)} invoice was emailed to them.`,
+            refunded: `Refunded $${(collection?.amount || approved).toFixed(2)} to the renter, taken from the owner's payout.`,
+            failed: 'Collecting the money failed. Please check Stripe and handle it by hand.',
+            not_collected: 'Payments are off, so nothing was charged.'
+        }[collection?.status]
+        if (msg) addClaimEvent(claim.id, null, 'system', 'status', msg)
+    }
+    res.json({ claim: claimWithEvents(db.prepare('SELECT * FROM claims WHERE id = ?').get(claim.id)), collection })
 })
 
 router.post('/claims/:id/comment', (req, res) => {

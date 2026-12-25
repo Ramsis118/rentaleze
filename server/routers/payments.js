@@ -2,7 +2,10 @@ import { Router } from 'express'
 import db from '../db/database.js'
 import { authenticate } from '../middleware/auth.js'
 import { stripe, paymentsEnabled, appUrl, OWNER_FEE } from '../utils/stripe.js'
-import { createCheckout, syncCheckout, payWaiting } from '../services/bookingPayments.js'
+import { createCheckout, syncCheckout, payWaiting, salesTaxEnabled } from '../services/bookingPayments.js'
+import { createBoostCheckout, activateBoost, syncBoost, createProCheckout, applySubscription, syncProSession, proSummary, setProCancel } from '../services/ownerPlans.js'
+import { invoicePaid, RULES } from '../services/moneyRules.js'
+import { PLAN } from '../services/plans.js'
 
 const router = Router()
 
@@ -10,7 +13,73 @@ const off = (res) => res.status(503).json({ error: 'Payments are not turned on y
 
 // Is Stripe on? (the frontend uses this to show the right wording)
 router.get('/config', (req, res) => {
-    res.json({ enabled: paymentsEnabled, ownerFeeRate: OWNER_FEE })
+    res.json({
+        enabled: paymentsEnabled, ownerFeeRate: OWNER_FEE, salesTax: salesTaxEnabled(),
+        depositPercent: RULES.depositPercent, depositFallbackDays: RULES.depositFallbackDays, lateFeeMultiplier: RULES.lateFeeMultiplier,
+        proPrice: PLAN.proMonthly, proOwnerFee: PLAN.proOwnerFee, boostWeekly: PLAN.boostWeekly, freeListingLimit: PLAN.freeListingLimit
+    })
+})
+
+// ─── Owner plans: Boost and Pro ───
+router.get('/plans', authenticate, async (req, res) => {
+    try { res.json(await proSummary(req.user.id)) } catch (err) { res.status(500).json({ error: 'Could not load your plan.' }) }
+})
+
+router.post('/boost', authenticate, async (req, res) => {
+    if (!paymentsEnabled) return off(res)
+    try {
+        const out = await createBoostCheckout(req.user.id, req.body?.listingId, req.body?.weeks, req)
+        if (out.error) return res.status(out.status || 400).json({ error: out.error })
+        res.json(out)
+    } catch (err) {
+        console.error('Boost checkout error:', err.message)
+        res.status(500).json({ error: 'Could not open checkout. Please try again.' })
+    }
+})
+
+router.post('/boost/:id/sync', authenticate, async (req, res) => {
+    if (!paymentsEnabled) return off(res)
+    try {
+        const b = await syncBoost(req.params.id, req.user.id)
+        if (!b) return res.status(404).json({ error: 'Not found' })
+        res.json({ status: b.status, endsAt: b.ends_at || null })
+    } catch (err) {
+        res.status(500).json({ error: 'Could not confirm the Boost yet. Refresh in a moment.' })
+    }
+})
+
+router.post('/pro', authenticate, async (req, res) => {
+    if (!paymentsEnabled) return off(res)
+    try {
+        const out = await createProCheckout(req.user.id, req)
+        if (out.error) return res.status(400).json({ error: out.error })
+        res.json(out)
+    } catch (err) {
+        console.error('Pro checkout error:', err.message)
+        res.status(500).json({ error: 'Could not open checkout. Please try again.' })
+    }
+})
+
+router.post('/pro/sync', authenticate, async (req, res) => {
+    if (!paymentsEnabled) return off(res)
+    try {
+        if (req.body?.sessionId) await syncProSession(String(req.body.sessionId), req.user.id)
+        res.json(await proSummary(req.user.id))
+    } catch (err) {
+        res.status(500).json({ error: 'Could not confirm Pro yet. Refresh in a moment.' })
+    }
+})
+
+router.post('/pro/cancel', authenticate, async (req, res) => {
+    if (!paymentsEnabled) return off(res)
+    try {
+        const out = await setProCancel(req.user.id, req.body?.cancel !== false)
+        if (out.error) return res.status(400).json({ error: out.error })
+        res.json(await proSummary(req.user.id))
+    } catch (err) {
+        console.error('Pro cancel error:', err.message)
+        res.status(500).json({ error: 'Could not update your plan. Please try again.' })
+    }
 })
 
 // ─── Owner payouts (Stripe Connect) ─────────────────────────────────────────
@@ -19,7 +88,7 @@ function payoutSummary(userId) {
     return db.prepare(`
         SELECT
           COALESCE(SUM(CASE WHEN b.payout_status = 'paid' THEN b.owner_payout END), 0) AS paid,
-          COALESCE(SUM(CASE WHEN b.status = 'completed' AND b.payment_status = 'captured' AND b.transfer_id IS NULL THEN b.owner_payout END), 0) AS waiting,
+          COALESCE(SUM(CASE WHEN ((b.status = 'completed' AND b.payment_status IN ('captured','partly_refunded')) OR (b.status = 'cancelled' AND b.payment_status = 'partly_refunded')) AND b.transfer_id IS NULL THEN b.owner_payout END), 0) AS waiting,
           COALESCE(SUM(CASE WHEN b.status IN ('accepted','active') AND b.payment_status = 'captured' THEN b.owner_payout END), 0) AS upcoming
         FROM bookings b JOIN listings l ON l.id = b.listing_id WHERE l.owner_id = ?
     `).get(userId)
@@ -159,8 +228,24 @@ export async function stripeWebhook(req, res) {
         switch (event.type) {
             case 'checkout.session.completed':
             case 'checkout.session.expired':
-                if (obj.metadata?.booking_id) await syncCheckout(obj.metadata.booking_id)
+                if (obj.metadata?.kind === 'boost') { if (event.type === 'checkout.session.completed' && obj.payment_status === 'paid') activateBoost(obj.metadata.boost_id) }
+                else if (obj.metadata?.kind === 'pro') { if (event.type === 'checkout.session.completed') await syncProSession(obj.id) }
+                else if (obj.metadata?.booking_id) await syncCheckout(obj.metadata.booking_id)
                 break
+            case 'customer.subscription.created':
+            case 'customer.subscription.updated':
+            case 'customer.subscription.deleted':
+                applySubscription(obj)
+                break
+            case 'invoice.paid':
+                await invoicePaid(obj)
+                break
+            case 'invoice.voided':
+            case 'invoice.marked_uncollectible': {
+                const status = event.type === 'invoice.voided' ? 'void' : 'uncollectible'
+                db.prepare('UPDATE bookings SET invoice_status = ? WHERE invoice_id = ?').run(status, obj.id)
+                break
+            }
             case 'account.updated': {
                 const owner = db.prepare('SELECT id FROM users WHERE stripe_account_id = ?').get(obj.id)
                 if (owner && obj.capabilities?.transfers === 'active') await payWaiting(owner.id)

@@ -7,7 +7,11 @@ import {
     quoteShipping, validateAddress, generateLabelsForBooking, voidLabelsForBooking, getShipments
 } from '../services/shipping.js'
 import { bookingEvent } from '../services/notify.js'
-import { paymentsEnabled, OWNER_FEE } from '../utils/stripe.js'
+import { paymentsEnabled } from '../utils/stripe.js'
+import { priceRental } from '../../src/utils/pricing.js'
+import { isUnavailable } from '../services/calendar.js'
+import { ownerFeeFor } from '../services/plans.js'
+import { cancellationQuote, depositFor, assessLateFee, invoiceTerms, issueBookingInvoice, cancelBookingInvoice, POLICIES } from '../services/moneyRules.js'
 import { createCheckout, capturePayment, releasePayment, refundPayment, expireCheckout, payOwner } from '../services/bookingPayments.js'
 
 const router = Router()
@@ -50,15 +54,13 @@ function validateDates(startDate, endDate) {
     return { days }
 }
 
-// Does this listing already have an accepted/active booking overlapping these dates?
+// Are these dates taken by a confirmed booking or blocked by the owner? Returns 'booked' | 'blocked' | null
 function hasConflict(listingId, startDate, endDate, ignoreBookingId = '') {
-    return !!db.prepare(`
-        SELECT 1 FROM bookings
-        WHERE listing_id = ? AND id != ? AND status IN (${BLOCKING.map(() => '?').join(',')})
-          AND start_date < ? AND end_date > ?
-        LIMIT 1
-    `).get(listingId, ignoreBookingId, ...BLOCKING, endDate, startDate)
+    return isUnavailable(listingId, startDate, endDate, ignoreBookingId)
 }
+const conflictMessage = (why) => (why === 'blocked'
+    ? "The owner isn't renting this out on some of those dates. Please choose different dates."
+    : 'Those dates are already booked. Please choose different dates.')
 
 const BOOKING_SELECT = `
     SELECT b.*, l.title, l.image, l.location, l.owner_id, l.owner_name, l.owner_avatar,
@@ -110,6 +112,16 @@ function toBooking(row, viewerId) {
         openClaims: db.prepare(`SELECT COUNT(*) AS n FROM claims WHERE booking_id = ? AND status IN ('open','under_review')`).get(row.id).n,
         reviewed: !!db.prepare('SELECT 1 FROM reviews WHERE booking_id = ? AND user_id = ?').get(row.id, viewerId),
         paymentStatus: row.payment_status || 'none',
+        priceBreakdown: (() => { try { return row.price_breakdown ? JSON.parse(row.price_breakdown) : null } catch { return null } })(),
+        cancellationPolicy: row.cancellation_policy || 'moderate',
+        depositAmount: row.deposit_amount || 0,
+        taxAmount: row.tax_amount || 0,
+        refundAmount: row.refund_amount ?? null,
+        lateDays: row.late_days ?? null,
+        lateFee: row.late_fee ?? null,
+        lateFeeStatus: row.late_fee_status || null,
+        payMethod: row.pay_method || 'card',
+        invoiceStatus: row.invoice_status || null,
         ownerPayout: role === 'owner' ? (row.owner_payout ?? row.base_total) : undefined,
         payoutStatus: role === 'owner' ? (row.payout_status || null) : undefined
     }
@@ -152,8 +164,13 @@ router.post('/', authenticate, async (req, res) => {
         const { error, days } = validateDates(startDate, endDate)
         if (error) return res.status(400).json({ error })
 
-        if (hasConflict(listing.id, startDate, endDate)) {
-            return res.status(409).json({ error: 'Those dates are already booked. Please choose different dates.' })
+        const taken = hasConflict(listing.id, startDate, endDate)
+        if (taken) return res.status(409).json({ error: conflictMessage(taken) })
+
+        // Approved business renters can pay by invoice instead of card
+        const payByInvoice = req.body?.payMethod === 'invoice'
+        if (payByInvoice && !invoiceTerms(req.user.id)) {
+            return res.status(403).json({ error: 'Invoice billing is for approved business accounts. Contact Rentaleze Support to apply.' })
         }
 
         // One open request per renter per item at a time
@@ -189,29 +206,44 @@ router.post('/', authenticate, async (req, res) => {
             quote = await quoteShipping(listing, shipTo)
         }
 
-        const baseTotal = money(days * listing.price_per_day * quantity)
+        // Cheapest mix of the daily / weekly / monthly prices (src/utils/pricing.js, same as the listing page)
+        const price = priceRental({ days, daily: listing.price_per_day, weekly: listing.price_per_week, monthly: listing.price_per_month, qty: quantity })
+        const baseTotal = price.total
         const serviceFee = money(baseTotal * RENTER_SERVICE_FEE)
         const shippingFee = money(quote.fee)
         const total = money(baseTotal + serviceFee + shippingFee)
-        // Owner gets the rental price minus the owner fee. The shipping fee stays with Rentaleze,
-        // which pays for the prepaid ShipStation labels.
-        const ownerPayout = money(baseTotal * (1 - OWNER_FEE))
-        const status = paymentsEnabled ? 'awaiting_payment' : (listing.instant_book ? 'accepted' : 'requested')
+        // Owner gets the rental price minus the owner fee (7% on Pro, 10% otherwise). The shipping
+        // fee stays with Rentaleze, which pays for the prepaid ShipStation labels.
+        const ownerPayout = money(baseTotal * (1 - ownerFeeFor(listing.owner_id)))
+        const deposit = payByInvoice ? 0 : depositFor(listing)
+        const viaCheckout = paymentsEnabled && !payByInvoice
+        const status = viaCheckout ? 'awaiting_payment' : (listing.instant_book ? 'accepted' : 'requested')
 
         // Dates may have been taken while the shipping quote was loading
-        if (hasConflict(listing.id, startDate, endDate)) {
-            return res.status(409).json({ error: 'Those dates are already booked. Please choose different dates.' })
-        }
+        const takenNow = hasConflict(listing.id, startDate, endDate)
+        if (takenNow) return res.status(409).json({ error: conflictMessage(takenNow) })
 
         const bookingId = uuidv4()
         db.prepare(`
             INSERT INTO bookings (id, listing_id, user_id, start_date, end_date, days, qty, fulfillment, base_total, insurance,
                 service_fee, shipping_fee, total, status, intended_use, shipping_name, shipping_phone, shipping_address,
-                shipping_city, shipping_state, shipping_zip, shipping_estimated, owner_payout, payment_status, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', CURRENT_TIMESTAMP)
+                shipping_city, shipping_state, shipping_zip, shipping_estimated, owner_payout, payment_status, updated_at,
+                price_breakdown, cancellation_policy, deposit_amount, pay_method)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', CURRENT_TIMESTAMP, ?, ?, ?, ?)
         `).run(bookingId, listing.id, req.user.id, startDate, endDate, days, quantity, ship, baseTotal, serviceFee, shippingFee,
             total, status, String(intendedUse || '').slice(0, 500), shipTo?.name || null, shipTo?.phone || null,
-            shipTo?.line1 || '', shipTo?.city || '', shipTo?.state || '', shipTo?.zip || '', quote.estimated ? 1 : 0, ownerPayout)
+            shipTo?.line1 || '', shipTo?.city || '', shipTo?.state || '', shipTo?.zip || '', quote.estimated ? 1 : 0, ownerPayout,
+            JSON.stringify(price), listing.cancellation_policy || 'moderate', deposit, payByInvoice ? 'invoice' : 'card')
+
+        // Business renter on invoice terms: Instant Book is billed right away, requests when accepted
+        if (payByInvoice) {
+            if (status === 'accepted') {
+                await issueBookingInvoice(bookingId)
+                if (ship === 'shipping') await generateLabelsForBooking(bookingId).catch(err => console.error('Label generation error:', err))
+            }
+            bookingEvent(bookingId, 'created', { actorId: req.user.id })
+            return res.status(201).json({ ...toBooking(getBookingRow(bookingId), req.user.id), checkoutUrl: null })
+        }
 
         // Payments on: nothing happens (no owner alert, no labels) until the renter's card is held.
         // services/bookingPayments.js → syncCheckout() takes it from there.
@@ -264,6 +296,17 @@ router.get('/rentals', authenticate, (req, res) => {
     }
 })
 
+// What cancelling right now would refund (shown before the renter or owner confirms)
+router.get('/:id/cancel-preview', authenticate, (req, res) => {
+    const row = getBookingRow(req.params.id)
+    if (!row) return res.status(404).json({ error: 'Booking not found' })
+    if (row.user_id !== req.user.id && row.owner_id !== req.user.id) return res.status(403).json({ error: 'Not authorized' })
+    const by = row.owner_id === req.user.id ? 'owner' : 'renter'
+    const q = cancellationQuote(row, by)
+    const policy = POLICIES[q.policy] || POLICIES.moderate
+    res.json({ ...q, by, policyLabel: policy.label, policySummary: policy.summary, ownerShare: by === 'owner' ? q.ownerShare : undefined })
+})
+
 // One booking (renter or owner only)
 // The full rental record for the renter or owner (staff use the help desk version)
 router.get('/:id/record', authenticate, (req, res) => {
@@ -307,9 +350,14 @@ router.put('/:id/:action', authenticate, async (req, res) => {
         if (!allowedActions(row, req.user.id).includes(action)) {
             return res.status(400).json({ error: `This booking can't be ${TRANSITIONS[action]} right now.` })
         }
-        if (action === 'accept' && hasConflict(row.listing_id, row.start_date, row.end_date, row.id)) {
-            return res.status(409).json({ error: 'You already accepted another booking for these dates.' })
+        if (action === 'accept') {
+            const why = hasConflict(row.listing_id, row.start_date, row.end_date, row.id)
+            if (why) return res.status(409).json({ error: why === 'blocked' ? 'You blocked some of these dates on your calendar. Unblock them first, or decline.' : 'You already accepted another booking for these dates.' })
         }
+        // Cancellation policy: worked out before the status changes
+        const cancelQuote = action === 'cancel'
+            ? cancellationQuote(row, row.owner_id === req.user.id ? 'owner' : 'renter')
+            : action === 'decline' ? cancellationQuote(row, 'owner') : null
 
         const note = String(req.body?.note || '').trim().slice(0, 300) || null
         const cancelledBy = action === 'cancel' ? (row.owner_id === req.user.id ? 'owner' : 'renter') : row.cancelled_by
@@ -333,11 +381,24 @@ router.put('/:id/:action', authenticate, async (req, res) => {
                 if (charged.expired) bookingEvent(row.id, 'cancel', { bySupport: true, reason: 'The card hold expired before the request was accepted.' })
                 return res.status(402).json({ error: charged.error, booking: toBooking(getBookingRow(row.id), req.user.id) })
             }
+            if (row.pay_method === 'invoice') await issueBookingInvoice(row.id)   // business renter: bill now
         } else if (action === 'decline' || action === 'cancel') {
             if (row.status === 'awaiting_payment') await expireCheckout(row)
-            await releasePayment(row)   // only acts on a held (uncaptured) card
-            await refundPayment(row)    // only acts on a captured payment
+            if (row.pay_method === 'invoice') {
+                await cancelBookingInvoice(row, cancelQuote)
+            } else {
+                await releasePayment(row)                     // a held (uncaptured) card: released in full
+                await refundPayment(row, cancelQuote.refund)  // a captured payment: refunded per the policy
+                // Part of the rental kept under the policy → the owner gets their share of it
+                if (cancelQuote.charged && !cancelQuote.full && cancelQuote.ownerShare > 0) {
+                    db.prepare('UPDATE bookings SET owner_payout = ? WHERE id = ?').run(cancelQuote.ownerShare, row.id)
+                    await payOwner(row.id).catch(err => console.error('Payout error:', err.message))
+                } else if (cancelQuote.charged && !cancelQuote.full) {
+                    db.prepare('UPDATE bookings SET owner_payout = 0 WHERE id = ?').run(row.id)
+                }
+            }
         } else if (action === 'return') {
+            await assessLateFee(row.id).catch(err => console.error('Late fee error:', err.message))   // before payout, so the owner's share is included
             await payOwner(row.id).catch(err => console.error('Payout error:', err.message))
         }
 

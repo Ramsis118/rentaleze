@@ -8,6 +8,11 @@ import { authenticate, optionalAuth } from '../middleware/auth.js'
 import { CATEGORIES } from '../../src/data/listings.js'
 import { validatePackage, validateAddress, publicPackage, listingShipFrom } from '../services/shipping.js'
 import { itemNo } from '../services/rentalRecord.js'
+import { lookupZip, milesBetween, boundingBox } from '../services/geo.js'
+import { unavailableRanges, addBlock, removeBlock } from '../services/calendar.js'
+import { isProUser, listingLimitError, nowIso } from '../services/plans.js'
+
+export const CANCELLATION_POLICIES = ['flexible', 'moderate', 'strict']
 
 const router = Router()
 
@@ -43,7 +48,7 @@ const parseJSON = (value, fallback) => {
 
 export const BASE_SELECT = `
     SELECT l.*, u.first_name AS u_first, u.last_name AS u_last, u.avatar AS u_avatar,
-           u.is_verified AS u_verified, u.created_at AS u_created
+           u.is_verified AS u_verified, u.created_at AS u_created, u.pro_status AS u_pro_status, u.pro_period_end AS u_pro_period_end
     FROM listings l
     JOIN users u ON u.id = l.owner_id
 `
@@ -64,6 +69,12 @@ export function toListing(row) {
         description: row.description || '',
         category: row.category,
         pricePerDay: row.price_per_day,
+        pricePerWeek: row.price_per_week || null,
+        pricePerMonth: row.price_per_month || null,
+        cancellationPolicy: row.cancellation_policy || 'moderate',
+        boosted: !!row.boosted_until && row.boosted_until > nowIso(),
+        ownerPro: isProUser({ pro_status: row.u_pro_status, pro_period_end: row.u_pro_period_end }),
+        hasLocation: row.lat != null,
         rating: row.rating || 0,
         reviewCount: row.review_count || 0,
         location: row.location || '',
@@ -160,6 +171,29 @@ function validateListing(body, { partial = false } = {}) {
         }
     }
     if (!partial || has('instantBook')) out.instant_book = body.instantBook ? 1 : 0
+    for (const [key, col, label] of [['pricePerWeek', 'price_per_week', 'Weekly'], ['pricePerMonth', 'price_per_month', 'Monthly']]) {
+        if (!partial || has(key)) {
+            if (body[key] === '' || body[key] == null) out[col] = null
+            else {
+                const v = Number(body[key])
+                if (!Number.isFinite(v) || v < 1 || v > 100000) errors.push(`${label} price must be between $1 and $100,000`)
+                out[col] = Math.round(v * 100) / 100
+            }
+        }
+    }
+    if (!partial || has('pickupZip')) {
+        if (body.pickupZip === '' || body.pickupZip == null) { out.pickup_zip = null; out.lat = null; out.lng = null }
+        else {
+            const z = lookupZip(body.pickupZip)
+            if (!z) errors.push('Enter a valid 5-digit US ZIP code for pickup')
+            else { out.pickup_zip = z.zip; out.lat = z.lat; out.lng = z.lng; out._zipPlace = `${z.city}, ${z.state}` }
+        }
+    }
+    if (!partial || has('cancellationPolicy')) {
+        const p = body.cancellationPolicy || 'moderate'
+        if (!CANCELLATION_POLICIES.includes(p)) errors.push('Choose a cancellation policy')
+        out.cancellation_policy = p
+    }
     if (!partial || has('serialNumber')) {
         const serial = String(body.serialNumber ?? '').trim()
         if (serial.length > 100) errors.push('Serial number must be under 100 characters')
@@ -215,10 +249,23 @@ function publishErrors(merged) {
 }
 
 const PACKAGE_COLS = ['ship_weight_oz', 'ship_length_in', 'ship_width_in', 'ship_height_in']
+// Columns the owner can set directly (validated in validateListing)
+const DIRECT_COLS = ['title', 'description', 'category', 'price_per_day', 'location', 'shipping', 'instant_book', 'item_condition', 'status',
+    'serial_number', 'item_value', 'price_per_week', 'price_per_month', 'pickup_zip', 'lat', 'lng', 'cancellation_policy']
 
-// Private to the owner: ship-from address, serial number, replacement value
+// Weekly / monthly prices only make sense if they're a discount on the daily price
+function rateErrors(daily, weekly, monthly) {
+    const errors = []
+    if (weekly != null && daily && weekly >= daily * 7) errors.push(`The weekly price should be less than 7 days at the daily price ($${Math.round(daily * 7)})`)
+    if (monthly != null && daily && monthly >= daily * 30) errors.push(`The monthly price should be less than 30 days at the daily price ($${Math.round(daily * 30)})`)
+    if (monthly != null && weekly != null && monthly >= weekly * (30 / 7)) errors.push('The monthly price should be less than about 4.3 weeks at the weekly price')
+    return errors
+}
+
+// Private to the owner: ship-from address, pickup ZIP, serial number, replacement value
 const forOwner = (listing, row) => ({
-    ...listing, shipFrom: listingShipFrom(row), serialNumber: row.serial_number || null, itemValue: row.item_value ?? null
+    ...listing, shipFrom: listingShipFrom(row), pickupZip: row.pickup_zip || null,
+    serialNumber: row.serial_number || null, itemValue: row.item_value ?? null
 })
 
 // ─── Routes ─────────────────────────────────────────────────────────────────
@@ -249,18 +296,42 @@ router.get('/', optionalAuth, (req, res) => {
         if (verified === 'true') where.push(`${VERIFIED_SQL} = 1`)
         if (owner) { where.push('l.owner_id = ?'); params.push(owner) }
 
+        // Boosted listings go first in the default and distance orders
+        const now = nowIso()
+        const boostFirst = `(CASE WHEN l.boosted_until > '${now}' THEN 0 ELSE 1 END)`
         const SORTS = {
             price_asc: 'l.price_per_day ASC',
             price_desc: 'l.price_per_day DESC',
             rating: 'l.rating DESC, l.review_count DESC',
             newest: 'l.created_at DESC',
-            relevance: 'l.is_demo ASC, l.review_count DESC, l.created_at DESC'
+            relevance: `${boostFirst}, l.is_demo ASC, l.review_count DESC, l.created_at DESC`
         }
-        const orderBy = SORTS[sort] || SORTS.relevance
         const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 24, 1), 100)
         const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0)
-        const whereSql = `WHERE ${where.join(' AND ')}`
 
+        // Near a ZIP: pre-filter with a box in SQL, then exact distance in JS
+        const near = req.query.near ? lookupZip(req.query.near) : null
+        if (req.query.near && !near) return res.status(400).json({ error: 'Enter a valid 5-digit US ZIP code.' })
+        if (near) {
+            const radius = Math.min(Math.max(Number(req.query.radius) || 25, 1), 250)
+            const box = boundingBox(near.lat, near.lng, radius)
+            const whereSql = `WHERE ${[...where, 'l.lat BETWEEN ? AND ?', 'l.lng BETWEEN ? AND ?'].join(' AND ')}`
+            const rows = db.prepare(`${BASE_SELECT} ${whereSql} ORDER BY ${SORTS[sort] || SORTS.relevance} LIMIT 2000`)
+                .all(...params, box.minLat, box.maxLat, box.minLng, box.maxLng)
+                .map(r => ({ r, miles: milesBetween(near.lat, near.lng, r.lat, r.lng) }))
+                .filter(x => x.miles <= radius)
+            // Default order near a ZIP: Boosted first, then closest
+            if (!SORTS[sort] || sort === 'relevance' || sort === 'distance') {
+                rows.sort((a, b) => ((b.r.boosted_until > now) - (a.r.boosted_until > now)) || a.miles - b.miles)
+            }
+            const page = rows.slice(offset, offset + limit).map(({ r, miles }) => ({
+                ...toListing(r), distance: `${miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi`, distanceMiles: Math.round(miles * 10) / 10
+            }))
+            return res.json({ listings: page, total: rows.length, limit, offset, near: { zip: near.zip, city: near.city, state: near.state, radius } })
+        }
+
+        const orderBy = SORTS[sort] || SORTS.relevance
+        const whereSql = `WHERE ${where.join(' AND ')}`
         const total = db.prepare(`SELECT COUNT(*) AS n FROM listings l JOIN users u ON u.id = l.owner_id ${whereSql}`).get(...params).n
         const rows = db.prepare(`${BASE_SELECT} ${whereSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`).all(...params, limit, offset)
 
@@ -313,11 +384,45 @@ router.get('/:id', optionalAuth, (req, res) => {
     }
 })
 
+// ─── Calendar ───
+// Unavailable dates for the booking calendar (anyone can see these; no booking details)
+router.get('/:id/availability', optionalAuth, (req, res) => {
+    const l = db.prepare('SELECT id, owner_id, status FROM listings WHERE id = ?').get(req.params.id)
+    if (!l || l.status === 'deleted') return res.status(404).json({ error: 'Listing not found' })
+    const isOwner = req.user?.id === l.owner_id
+    res.json({ ranges: unavailableRanges(l.id, { includeBlockIds: isOwner }) })
+})
+
+const ownListing = (req, res) => {
+    const l = db.prepare('SELECT id, owner_id, status FROM listings WHERE id = ?').get(req.params.id)
+    if (!l || l.status === 'deleted') { res.status(404).json({ error: 'Listing not found' }); return null }
+    if (l.owner_id !== req.user.id) { res.status(403).json({ error: 'Not authorized' }); return null }
+    return l
+}
+
+// Owner blocks dates (vacation, repairs, personal use)
+router.post('/:id/blocks', authenticate, (req, res) => {
+    const l = ownListing(req, res); if (!l) return
+    const out = addBlock(l.id, req.body || {})
+    if (out.error) return res.status(400).json({ error: out.error })
+    res.status(201).json({ ranges: unavailableRanges(l.id, { includeBlockIds: true }) })
+})
+
+router.delete('/:id/blocks/:blockId', authenticate, (req, res) => {
+    const l = ownListing(req, res); if (!l) return
+    if (!removeBlock(l.id, req.params.blockId)) return res.status(404).json({ error: 'Not found' })
+    res.json({ ranges: unavailableRanges(l.id, { includeBlockIds: true }) })
+})
+
 // Create listing
 router.post('/', authenticate, (req, res) => {
     try {
         const { errors, data } = validateListing(req.body)
+        if (!data.location && data._zipPlace) data.location = data._zipPlace
         errors.push(...publishErrors({ ...data, hasPackage: !!data.package, hasShipFrom: !!data.ship_from }))
+        errors.push(...rateErrors(data.price_per_day, data.price_per_week, data.price_per_month))
+        if (data.status === 'active' && !data.pickup_zip) errors.push('Add the pickup ZIP code so renters nearby can find your item')
+        if (data.status === 'active') { const limit = listingLimitError(req.user.id); if (limit) errors.push(limit) }
         if (errors.length) return res.status(400).json({ error: errors[0], errors })
 
         const id = uuidv4()
@@ -328,12 +433,14 @@ router.post('/', authenticate, (req, res) => {
             db.prepare(`
                 INSERT INTO listings (id, owner_id, title, description, category, price_per_day, location, image,
                     owner_name, owner_avatar, badges, verified, shipping, instant_book, item_condition, status, is_demo,
-                    ship_weight_oz, ship_length_in, ship_width_in, ship_height_in, ship_from, serial_number, item_value)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+                    ship_weight_oz, ship_length_in, ship_width_in, ship_height_in, ship_from, serial_number, item_value,
+                    price_per_week, price_per_month, pickup_zip, lat, lng, cancellation_policy)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(id, req.user.id, data.title, data.description, data.category, data.price_per_day, data.location,
                 data.images[0] || null, `${req.user.first_name} ${req.user.last_name?.[0] || ''}.`, req.user.avatar || null,
                 JSON.stringify(badges), data.shipping, data.instant_book, data.item_condition, data.status,
-                ...PACKAGE_COLS.map(c => data.package?.[c] ?? null), data.ship_from, data.serial_number, data.item_value)
+                ...PACKAGE_COLS.map(c => data.package?.[c] ?? null), data.ship_from, data.serial_number, data.item_value,
+                data.price_per_week, data.price_per_month, data.pickup_zip, data.lat, data.lng, data.cancellation_policy)
 
             db.prepare(`
                 INSERT INTO listing_details (id, listing_id, images, includes, specs, rules, owner_since)
@@ -372,12 +479,18 @@ router.put('/:id', authenticate, (req, res) => {
             hasShipFrom: data.ship_from !== undefined ? !!data.ship_from : !!existing.ship_from
         }
         errors.push(...publishErrors(merged))
+        errors.push(...rateErrors(data.price_per_day ?? existing.price_per_day,
+            data.price_per_week !== undefined ? data.price_per_week : existing.price_per_week,
+            data.price_per_month !== undefined ? data.price_per_month : existing.price_per_month))
+        if (merged.status === 'active' && existing.status !== 'active') {
+            const limit = listingLimitError(req.user.id, { excludeListingId: existing.id })
+            if (limit) errors.push(limit)
+        }
         if (errors.length) return res.status(400).json({ error: errors[0], errors })
 
-        const listingCols = ['title', 'description', 'category', 'price_per_day', 'location', 'shipping', 'instant_book', 'item_condition', 'status', 'serial_number', 'item_value']
         const sets = []
         const vals = []
-        for (const col of listingCols) {
+        for (const col of DIRECT_COLS) {
             if (data[col] !== undefined) { sets.push(`${col} = ?`); vals.push(data[col]) }
         }
         if (data.instant_book !== undefined) { sets.push('badges = ?'); vals.push(JSON.stringify(data.instant_book ? ['Instant Book'] : [])) }

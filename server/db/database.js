@@ -87,7 +87,37 @@ function upgradeDatabase() {
         ['listings', 'number', 'INTEGER'],        // shown as RZI-100001
         ['listings', 'serial_number', 'TEXT'],    // private: owner + staff (for insurance and claims)
         ['listings', 'item_value', 'REAL'],       // private: replacement value in USD
-        ['messages', 'sender_role', 'TEXT']       // NULL = renter/owner, 'support' = Rentaleze Support
+        ['messages', 'sender_role', 'TEXT'],      // NULL = renter/owner, 'support' = Rentaleze Support
+        // Pricing, calendar, location
+        ['listings', 'price_per_week', 'REAL'],
+        ['listings', 'price_per_month', 'REAL'],
+        ['listings', 'pickup_zip', 'TEXT'],
+        ['listings', 'lat', 'REAL'],
+        ['listings', 'lng', 'REAL'],
+        ['listings', 'cancellation_policy', "TEXT DEFAULT 'moderate'"],   // flexible | moderate | strict
+        ['listings', 'boosted_until', 'TEXT'],
+        ['bookings', 'price_breakdown', 'TEXT'],          // JSON from src/utils/pricing.js
+        ['bookings', 'cancellation_policy', 'TEXT'],      // copied from the listing when booked
+        ['bookings', 'refund_amount', 'REAL'],
+        // Deposit (charged only if a claim is approved), late fees, tax, invoices
+        ['bookings', 'deposit_amount', 'REAL'],
+        ['bookings', 'payment_method_id', 'TEXT'],        // saved card, for deposit / late-fee charges
+        ['bookings', 'late_days', 'INTEGER'],
+        ['bookings', 'late_fee', 'REAL'],
+        ['bookings', 'late_fee_status', 'TEXT'],          // charged | invoiced | paid | failed | waived
+        ['bookings', 'late_fee_ref', 'TEXT'],             // Stripe PaymentIntent or Invoice id
+        ['bookings', 'tax_amount', 'REAL'],
+        ['bookings', 'pay_method', "TEXT DEFAULT 'card'"],  // card | invoice
+        ['bookings', 'invoice_id', 'TEXT'],
+        ['bookings', 'invoice_status', 'TEXT'],           // open | paid | void | uncollectible
+        // (claims columns are added in upgradeLaunchTables, after the claims table exists)
+        // Business renters (pay by invoice) and owner Pro plan
+        ['users', 'company_name', 'TEXT'],
+        ['users', 'invoice_terms_days', 'INTEGER'],       // set by an admin to approve invoice billing (e.g. 15 or 30)
+        ['users', 'pro_status', 'TEXT'],                  // active | past_due | canceled
+        ['users', 'pro_subscription_id', 'TEXT'],
+        ['users', 'pro_period_end', 'TEXT'],
+        ['shipments', 'first_scan_at', 'TEXT']           // first carrier scan (return label: when it was mailed back)
     ]
 
     for (const [table, name, type] of columns) {
@@ -105,7 +135,58 @@ function upgradeDatabase() {
     `)
     upgradeTrustTables()
     upgradeRecordTables()
+    upgradeLaunchTables()
     console.log('✅ Database migrations checked')
+}
+
+// Owner-blocked dates, Boost purchases, and the error log
+function upgradeLaunchTables() {
+    db.exec(`
+        CREATE TABLE IF NOT EXISTS listing_blocks (
+            id TEXT PRIMARY KEY,
+            listing_id TEXT NOT NULL,
+            start_date TEXT NOT NULL,         -- first unavailable day
+            end_date TEXT NOT NULL,           -- day it's available again (same convention as bookings)
+            note TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (listing_id) REFERENCES listings(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_listing_blocks_listing ON listing_blocks(listing_id, start_date);
+
+        CREATE TABLE IF NOT EXISTS boosts (
+            id TEXT PRIMARY KEY,
+            listing_id TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            weeks INTEGER NOT NULL DEFAULT 1,
+            amount REAL NOT NULL,
+            checkout_session_id TEXT,
+            status TEXT DEFAULT 'pending',    -- pending | active | expired | canceled
+            starts_at TEXT,
+            ends_at TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (listing_id) REFERENCES listings(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_boosts_session ON boosts(checkout_session_id);
+
+        CREATE TABLE IF NOT EXISTS error_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source TEXT NOT NULL,             -- server | client
+            message TEXT NOT NULL,
+            stack TEXT,
+            path TEXT,
+            user_id TEXT,
+            count INTEGER DEFAULT 1,
+            fingerprint TEXT UNIQUE,
+            first_seen TEXT DEFAULT CURRENT_TIMESTAMP,
+            last_seen TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_listings_geo ON listings(lat, lng);
+        CREATE INDEX IF NOT EXISTS idx_listings_boost ON listings(boosted_until);
+    `)
+    // Collecting approved claims: charged | invoiced | paid | partly_paid | failed | refunded | not_collected
+    for (const [name, type] of [['charge_status', 'TEXT'], ['charge_ref', 'TEXT'], ['invoice_ref', 'TEXT'], ['transfer_id', 'TEXT']]) {
+        if (!db.prepare('PRAGMA table_info(claims)').all().some(c => c.name === name)) db.prepare(`ALTER TABLE claims ADD COLUMN ${name} ${type}`).run()
+    }
 }
 
 // Short reference numbers for bookings (RZB-100001) and items (RZI-100001), and one insurance

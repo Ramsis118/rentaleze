@@ -58,6 +58,11 @@ function message(kind, b, opts = {}) {
             }
             return `Returned: ${b.o_first} confirmed the ${b.title} is back. This rental is complete. Thanks, both!`
         }
+        case 'late_fee': {
+            if (!(b.late_fee > 0)) return null
+            const how = b.late_fee_status === 'charged' ? 'charged to the card on file' : b.late_fee_status === 'invoiced' ? 'sent as an invoice' : 'due'
+            return `Late return: the ${b.title} came back ${b.late_days} day${b.late_days === 1 ? '' : 's'} after ${day(b.end_date)}. Late fee of $${Number(b.late_fee).toFixed(2)} (1.5× the daily price per day) ${how}.`
+        }
         default: return null
     }
 }

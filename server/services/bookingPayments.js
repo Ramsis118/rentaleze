@@ -2,6 +2,11 @@ import db from '../db/database.js'
 import { stripe, paymentsEnabled, toCents, appUrl } from '../utils/stripe.js'
 import { generateLabelsForBooking } from './shipping.js'
 import { bookingEvent } from './notify.js'
+import { policyOf } from './moneyRules.js'
+
+// Sales tax through Stripe Tax: off until you turn it on (STRIPE_TAX=on) after setting up
+// Stripe Tax registrations. Ask an accountant whether Georgia rentals need it.
+export const salesTaxEnabled = () => paymentsEnabled && process.env.STRIPE_TAX === 'on'
 
 // ─── How money moves (separate charges and transfers) ───────────────────────
 //  1. Booking created  → status "awaiting_payment", renter sent to Stripe Checkout.
@@ -35,19 +40,31 @@ export async function ensureCustomer(userId) {
 export async function createCheckout(booking, req) {
     const customer = await ensureCustomer(booking.user_id)
     const app = appUrl(req)
+    const taxOn = salesTaxEnabled()
     const lines = [
-        { name: `${booking.title} — ${booking.days} day${booking.days === 1 ? '' : 's'} (${booking.start_date} to ${booking.end_date})`, amount: booking.base_total },
-        { name: 'Rentaleze service fee', amount: booking.service_fee },
-        ...(booking.shipping_fee > 0 ? [{ name: 'Shipping', amount: booking.shipping_fee }] : [])
+        { name: `${booking.title} — ${booking.days} day${booking.days === 1 ? '' : 's'} (${booking.start_date} to ${booking.end_date})`, amount: booking.base_total, taxCode: process.env.STRIPE_TAX_CODE_RENTAL },
+        { name: 'Rentaleze service fee', amount: booking.service_fee, taxCode: process.env.STRIPE_TAX_CODE_FEE },
+        ...(booking.shipping_fee > 0 ? [{ name: 'Shipping', amount: booking.shipping_fee, taxCode: process.env.STRIPE_TAX_CODE_SHIPPING }] : [])
     ]
+    const policy = policyOf(booking.cancellation_policy)
+    const notes = [
+        booking.deposit_amount > 0 ? `Damage deposit: $${booking.deposit_amount} is NOT charged now. Your card is saved and charged only if a damage claim is approved.` : null,
+        `Late returns cost 1.5x the daily price per day. Cancellation: ${policy.label} - ${policy.summary}`
+    ].filter(Boolean).join(' ')
     const session = await stripe.checkout.sessions.create({
         mode: 'payment',
         customer,
         client_reference_id: booking.id,
+        custom_text: { submit: { message: notes.slice(0, 1200) } },
+        ...(taxOn ? { automatic_tax: { enabled: true }, billing_address_collection: 'required', customer_update: { address: 'auto', name: 'auto' } } : {}),
         // Payment methods come from Dashboard settings; Stripe hides any that can't do a hold
         line_items: lines.map(l => ({
             quantity: 1,
-            price_data: { currency: 'usd', unit_amount: toCents(l.amount), product_data: { name: l.name.slice(0, 250) } }
+            price_data: {
+                currency: 'usd', unit_amount: toCents(l.amount),
+                ...(taxOn ? { tax_behavior: 'exclusive' } : {}),
+                product_data: { name: l.name.slice(0, 250), ...(taxOn && l.taxCode ? { tax_code: l.taxCode } : {}) }
+            }
         })),
         payment_intent_data: {
             capture_method: 'manual',            // hold now, charge when the owner accepts
@@ -91,9 +108,13 @@ export async function syncCheckout(bookingId) {
 
     // Claim the transition first so two syncs can't both run
     const next = booking.instant_book ? 'accepted' : 'requested'
+    // Saved card (for deposit / late-fee charges) and any sales tax Stripe added
+    const savedCard = typeof pi.payment_method === 'string' ? pi.payment_method : pi.payment_method?.id || null
+    const tax = (session.total_details?.amount_tax || 0) / 100
     const claimed = db.prepare(`UPDATE bookings SET status = ?, payment_intent_id = ?, charge_id = ?, payment_status = 'authorized',
+        payment_method_id = ?, tax_amount = ?, total = ROUND(base_total + service_fee + COALESCE(shipping_fee, 0) + ?, 2),
         updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'awaiting_payment'`)
-        .run(next, pi.id, pi.latest_charge || null, booking.id)
+        .run(next, pi.id, pi.latest_charge || null, savedCard, tax, tax, booking.id)
     if (claimed.changes === 0) return booking
 
     if (booking.instant_book) {
@@ -150,11 +171,18 @@ export async function releasePayment(booking) {
     setBooking(booking.id, { payment_status: 'released' })
 }
 
-export async function refundPayment(booking) {
+// Refund a captured payment: all of it, or `amount` dollars (cancellation policy)
+export async function refundPayment(booking, amount = null) {
     if (!paymentsEnabled || booking.payment_status !== 'captured') return
+    const total = Math.round(((booking.base_total || 0) + (booking.service_fee || 0) + (booking.shipping_fee || 0) + (booking.tax_amount || 0)) * 100) / 100
+    const refund = amount == null ? total : Math.min(Math.max(amount, 0), total)
+    if (refund <= 0) { setBooking(booking.id, { refund_amount: 0 }); return }
     try {
-        await stripe.refunds.create({ payment_intent: booking.payment_intent_id, metadata: { booking_id: booking.id } })
-        setBooking(booking.id, { payment_status: 'refunded' })
+        await stripe.refunds.create({
+            payment_intent: booking.payment_intent_id, metadata: { booking_id: booking.id },
+            ...(refund < total ? { amount: toCents(refund) } : {})
+        }, { idempotencyKey: `refund_${booking.id}` })
+        setBooking(booking.id, { payment_status: refund < total ? 'partly_refunded' : 'refunded', refund_amount: refund })
     } catch (err) {
         console.error('Refund failed:', err.message)
         setBooking(booking.id, { payment_status: 'refund_failed' })   // needs a manual look in the Stripe Dashboard
@@ -177,7 +205,10 @@ export async function payOwner(bookingId) {
     if (!paymentsEnabled) return
     const b = db.prepare(`SELECT b.*, u.stripe_account_id FROM bookings b JOIN listings l ON l.id = b.listing_id
         JOIN users u ON u.id = l.owner_id WHERE b.id = ?`).get(bookingId)
-    if (!b || b.status !== 'completed' || b.payment_status !== 'captured' || b.transfer_id || !(b.owner_payout > 0)) return
+    // Completed rentals, and late cancellations where part of the rental was kept under the policy
+    const payable = (b?.status === 'completed' && ['captured', 'partly_refunded'].includes(b.payment_status))
+        || (b?.status === 'cancelled' && b.payment_status === 'partly_refunded')
+    if (!b || !payable || b.transfer_id || !(b.owner_payout > 0)) return
 
     if (!b.stripe_account_id || !(await transfersActive(b.stripe_account_id))) {
         setBooking(b.id, { payout_status: 'waiting_for_owner' })
@@ -203,7 +234,7 @@ export async function payOwner(bookingId) {
 // After an owner finishes payout setup, pay everything that was waiting
 export async function payWaiting(ownerId) {
     const rows = db.prepare(`SELECT b.id FROM bookings b JOIN listings l ON l.id = b.listing_id
-        WHERE l.owner_id = ? AND b.status = 'completed' AND b.payment_status = 'captured' AND b.transfer_id IS NULL
+        WHERE l.owner_id = ? AND ((b.status = 'completed' AND b.payment_status IN ('captured', 'partly_refunded')) OR (b.status = 'cancelled' AND b.payment_status = 'partly_refunded')) AND b.transfer_id IS NULL
           AND (b.payout_status IS NULL OR b.payout_status IN ('waiting_for_owner','failed'))`).all(ownerId)
     for (const r of rows) await payOwner(r.id)
     return rows.length

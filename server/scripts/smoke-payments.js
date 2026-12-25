@@ -119,8 +119,8 @@ async function main() {
     let r = await call('GET', '/payments/config')
     check('payments are on with a test key', r.status === 200 && r.data.enabled === true, JSON.stringify(r.data))
     r = await call('POST', '/listings', { token: owner.token, body: {
-        title: 'Pressure washer', category: 'tools', pricePerDay: 30, location: 'Atlanta, GA',
-        images: ['https://example.com/a.jpg'], shipping: true, status: 'active', package: pkg, shipFrom } })
+        title: 'Pressure washer', category: 'tools', pricePerDay: 30, location: 'Atlanta, GA', pickupZip: '30303',
+        images: ['https://example.com/a.jpg'], shipping: true, status: 'active', package: pkg, shipFrom, cancellationPolicy: 'flexible' } })
     check('shipping listing created', r.status === 201, JSON.stringify(r.data))
     const listing = r.data
 

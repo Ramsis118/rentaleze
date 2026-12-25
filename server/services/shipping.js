@@ -242,8 +242,10 @@ export function applyTrackingUpdate({ trackingNumber, statusCode, description })
     if (!trackingNumber) return 0
     const rows = db.prepare(`SELECT * FROM shipments WHERE tracking_number = ? AND status = 'created'`).all(trackingNumber)
     for (const s of rows) {
-        db.prepare(`UPDATE shipments SET tracking_status = ?, tracking_description = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
-            .run(statusCode || s.tracking_status, String(description || TRACK_LABELS[statusCode] || '').slice(0, 200), s.id)
+        db.prepare(`UPDATE shipments SET tracking_status = ?, tracking_description = ?, updated_at = CURRENT_TIMESTAMP,
+            first_scan_at = CASE WHEN first_scan_at IS NULL AND ? IN ('AC', 'IT', 'DE', 'AT', 'EX') THEN CURRENT_TIMESTAMP ELSE first_scan_at END
+            WHERE id = ?`)
+            .run(statusCode || s.tracking_status, String(description || TRACK_LABELS[statusCode] || '').slice(0, 200), statusCode || '', s.id)
         // Carrier has it → "Shipped" update in the chat
         if (s.direction === 'outbound' && ['AC', 'IT'].includes(statusCode)) shippingEvent(s.booking_id, 'outbound_shipped')
         // Item reached the renter → rental is in progress

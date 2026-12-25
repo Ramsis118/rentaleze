@@ -14,6 +14,26 @@ const link = (path) => `${appUrl()}${path}`
 // channels: which ways it can go out. required: email is sent even if the person turned emails off
 // (security and account notices). SMS only ever goes to a verified phone with texts turned on.
 export const EVENTS = {
+    late_fee: {            // → renter
+        channels: ['inapp', 'email'],
+        build: (u, b) => {
+            const how = b.late_fee_status === 'charged' ? 'was charged to the card on file'
+                : b.late_fee_status === 'invoiced' ? 'is on an invoice we just emailed you' : 'is due'
+            return {
+                title: `Late return fee: $${Number(b.late_fee).toFixed(2)}`,
+                body: `${b.title} came back ${b.late_days} day${b.late_days === 1 ? '' : 's'} late. The fee ${how}.`,
+                link: `/dashboard/bookings/${b.id}`,
+                email: {
+                    subject: `Late return fee for ${b.title}`,
+                    heading: 'Late return fee',
+                    paragraphs: [`${b.title} was due back ${day(b.end_date)} and came back ${b.late_days} day${b.late_days === 1 ? '' : 's'} late.`,
+                        `Late returns cost 1.5× the daily price per day, so the fee is $${Number(b.late_fee).toFixed(2)}. It ${how}.`,
+                        'If you think this is wrong, reply from the Help page and Rentaleze Support will take a look.'],
+                    button: { label: 'View the rental', url: link(`/dashboard/bookings/${b.id}`) }
+                }
+            }
+        }
+    },
     support_message: {     // → renter and owner, when Rentaleze Support writes in their chat
         channels: ['inapp', 'email'],
         build: (u, d) => ({
@@ -454,7 +474,11 @@ export function shippingEvent(bookingId, event, { error, key } = {}) {
                 safeNotify(b.owner_id, 'owner_item_delivered', b, { dedupeKey: `delivered:${b.id}` })
                 postRentalUpdate(b.id, 'shipped', { delivered: true })   // only if no "shipped" scan came first
                 break
-            case 'return_in_transit': safeNotify(b.owner_id, 'return_shipped', b, { dedupeKey: `return_shipped:${b.id}` }); break
+            case 'return_in_transit':
+                safeNotify(b.owner_id, 'return_shipped', b, { dedupeKey: `return_shipped:${b.id}` })
+                // The return scan date decides whether it was mailed back late
+                import('./moneyRules.js').then(m => m.assessLateFee(b.id)).catch(err => console.error('Late fee error:', err.message))
+                break
             case 'return_delivered':
                 safeNotify(b.owner_id, 'return_delivered', b, { dedupeKey: `return_delivered:${b.id}` })
                 postRentalUpdate(b.id, 'returned', { viaTracking: true })

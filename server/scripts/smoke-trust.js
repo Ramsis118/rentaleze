@@ -82,7 +82,7 @@ async function main() {
     console.log('Booking with photos')
     const listing = await call('POST', '/listings', {
         token: owner.token,
-        body: { title: 'DeWalt drill kit', description: 'Cordless drill', category: 'tools', pricePerDay: 20, location: 'Atlanta, GA',
+        body: { title: 'DeWalt drill kit', description: 'Cordless drill', category: 'tools', pricePerDay: 20, location: 'Atlanta, GA', pickupZip: '30303',
             images: ['https://images.example.com/drill.jpg'], status: 'active' }
     })
     check('owner creates listing', listing.status === 201, JSON.stringify(listing.data))

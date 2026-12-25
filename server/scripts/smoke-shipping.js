@@ -49,7 +49,7 @@ const isoDay = (offset) => new Date(Date.now() + offset * 864e5).toISOString().s
 const shipFrom = { name: 'Olivia Owner', phone: '4045550100', line1: '100 Peachtree St NW', city: 'Atlanta', state: 'ga', zip: '30303' }
 const pkg = { lengthIn: 24, widthIn: 14, heightIn: 12, weightLb: 18 }
 const baseListing = {
-    title: 'Pressure washer', category: 'tools', pricePerDay: 30, location: 'Atlanta, GA',
+    title: 'Pressure washer', category: 'tools', pricePerDay: 30, location: 'Atlanta, GA', pickupZip: '30303',
     images: ['https://example.com/a.jpg'], shipping: true, status: 'active'
 }
 const deliver = { fulfillment: 'shipping', shippingAddress: '1 Main St', shippingCity: 'Decatur', shippingState: 'GA', shippingZip: '30030' }
