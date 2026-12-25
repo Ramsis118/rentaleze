@@ -13,6 +13,8 @@ const VIEWS = [['open', 'Open'], ['mine', 'Assigned to me'], ['unassigned', 'Una
 const PRIORITY_CLS = { urgent: 'bg-red-600 text-white', high: 'bg-red-100 text-red-700', normal: 'bg-rl-gray-4 text-rl-dark-3', low: 'bg-rl-gray-4 text-rl-gray' }
 const STATUS_CLS = { open: 'bg-rl-blue-100 text-rl-blue-600', pending: 'bg-amber-100 text-amber-800', solved: 'bg-emerald-100 text-emerald-700', closed: 'bg-rl-gray-4 text-rl-dark-3' }
 const BOOKING_CLS = { requested: 'bg-amber-100 text-amber-800', accepted: 'bg-rl-blue-100 text-rl-blue-600', active: 'bg-emerald-100 text-emerald-700', completed: 'bg-rl-gray-4 text-rl-dark-3', declined: 'bg-red-100 text-red-700', cancelled: 'bg-red-100 text-red-700' }
+const PAYMENT_LABELS = { authorized: 'Card held', captured: 'Paid', released: 'Hold released', refunded: 'Refunded', refund_failed: 'Refund failed — check Stripe' }
+const PAYMENT_CLS = { authorized: 'bg-amber-100 text-amber-800', captured: 'bg-emerald-100 text-emerald-700', released: 'bg-rl-gray-4 text-rl-dark-3', refunded: 'bg-rl-gray-4 text-rl-dark-3', refund_failed: 'bg-red-600 text-white' }
 const ACTION_LABELS = {
     support_cancel_booking: 'Cancelled booking', support_retry_labels: 'Retried labels', support_void_labels: 'Voided labels',
     support_suspend_user: 'Suspended account', support_reinstate_user: 'Reinstated account', support_send_password_reset: 'Sent password reset',
@@ -106,6 +108,9 @@ function BookingPanel({ b, go, onChanged, compact }) {
                 <Row k="Owner" v={<button onClick={() => go({ customer: b.owner.id })} className="text-rl-blue-600 hover:underline">{b.owner.name}</button>} />
                 <Row k="Total" v={currency(b.total)} />
                 {b.shippingFee > 0 && <Row k="Shipping" v={currency(b.shippingFee)} />}
+                {b.payment && b.payment.status !== 'none' && <Row k="Payment" v={<Pill cls={PAYMENT_CLS[b.payment.status] || 'bg-rl-gray-4 text-rl-dark-3'}>{PAYMENT_LABELS[b.payment.status] || b.payment.status}</Pill>} />}
+                {!compact && b.payment?.ownerPayout != null && <Row k="Owner payout" v={`${currency(b.payment.ownerPayout)}${b.payment.payoutStatus ? ` · ${b.payment.payoutStatus.replace(/_/g, ' ')}` : ''}`} />}
+                {!compact && b.payment?.paymentIntentId && <Row k="Stripe payment" v={<span className="font-mono text-xs">{b.payment.paymentIntentId}</span>} />}
                 {!compact && <Row k="Booking ID" v={<span className="font-mono text-xs">{b.id}</span>} />}
                 {b.ownerNote && <Row k="Note" v={b.ownerNote} />}
             </div>

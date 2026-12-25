@@ -72,7 +72,17 @@ function upgradeDatabase() {
         ['listings', 'moderation_note', 'TEXT'],
         // Notification preferences (account/security emails are always sent)
         ['users', 'notify_email', 'INTEGER DEFAULT 1'],
-        ['users', 'notify_sms', 'INTEGER DEFAULT 1']
+        ['users', 'notify_sms', 'INTEGER DEFAULT 1'],
+        // Stripe
+        ['users', 'stripe_customer_id', 'TEXT'],
+        ['users', 'stripe_account_id', 'TEXT'],
+        ['bookings', 'checkout_session_id', 'TEXT'],
+        ['bookings', 'payment_intent_id', 'TEXT'],
+        ['bookings', 'charge_id', 'TEXT'],
+        ['bookings', 'payment_status', 'TEXT'],   // none | authorized | captured | released | refunded
+        ['bookings', 'owner_payout', 'REAL'],
+        ['bookings', 'payout_status', 'TEXT'],    // waiting_for_owner | paid | failed
+        ['bookings', 'transfer_id', 'TEXT']
     ]
 
     for (const [table, name, type] of columns) {

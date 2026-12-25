@@ -11,7 +11,7 @@ import authRoutes from './routers/auth.js'
 import listingsRoutes from './routers/listings.js'
 import bookingsRoutes from './routers/bookings.js'
 import usersRoutes from './routers/users.js'
-import paymentsRoutes from './routers/payments.js'
+import paymentsRoutes, { stripeWebhook } from './routers/payments.js'
 import messagesRoutes from './routers/messages.js'
 import waitlistRoutes from './routers/waitlist.js'
 import verificationRoutes, { identityWebhook } from './routers/verification.js'
@@ -61,6 +61,7 @@ app.use('/api/', limiter)
 
 // Stripe webhooks need the raw (unparsed) body, so they go before express.json()
 app.post('/api/webhooks/identity', ...identityWebhook)
+app.post('/api/payments/webhook', express.raw({ type: 'application/json' }), stripeWebhook)
 
 // Body parsing
 app.use(express.json({ limit: '1mb' }))

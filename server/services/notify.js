@@ -488,7 +488,15 @@ export function runScheduledJobs() {
 let timer = null
 export function startScheduler() {
     if (timer || process.env.DISABLE_SCHEDULER === 'true') return
-    const run = () => { try { const c = runScheduledJobs(); if (Object.keys(c).length) console.log('🔔 Reminders sent:', c) } catch (err) { console.error('Scheduler error:', err) } }
+    const run = async () => {
+        try { const c = runScheduledJobs(); if (Object.keys(c).length) console.log('🔔 Reminders sent:', c) } catch (err) { console.error('Scheduler error:', err) }
+        // Loaded here to avoid a circular import (bookingPayments uses notify)
+        try {
+            const { expireStaleRequests } = await import('./bookingPayments.js')
+            const n = await expireStaleRequests()
+            if (n) console.log(`⌛ Declined ${n} unanswered request(s) and released the card holds`)
+        } catch (err) { console.error('Stale request job error:', err) }
+    }
     setTimeout(run, 30 * 1000).unref()
     timer = setInterval(run, 15 * 60 * 1000)
     timer.unref()

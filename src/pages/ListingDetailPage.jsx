@@ -223,6 +223,10 @@ function BookingCard({ listing }) {
   const total = Math.round((rentalTotal + serviceFee + shippingFee) * 100) / 100
   const instantBook = listing.instantBook
   const money = (n) => `$${Number.isInteger(n) ? n : n.toFixed(2)}`
+  const [paymentsOn, setPaymentsOn] = useState(false)
+  useEffect(() => {
+    api.getPaymentsConfig().then(c => setPaymentsOn(!!c.enabled)).catch(() => {})
+  }, [])
 
   const handleBook = async () => {
     setBookingError('')
@@ -246,10 +250,14 @@ function BookingCard({ listing }) {
           shippingAddress: address.line1, shippingCity: address.city, shippingState: address.state, shippingZip: address.zip
         } : {})
       })
+      if (booking.checkoutUrl) {
+        window.location.assign(booking.checkoutUrl)   // Stripe-hosted payment page
+        return
+      }
       setBooked(booking.status)
+      setSubmitting(false)
     } catch (err) {
       setBookingError(err.message)
-    } finally {
       setSubmitting(false)
     }
   }
@@ -399,7 +407,9 @@ function BookingCard({ listing }) {
             disabled={submitting}
             className="btn-primary w-full py-3 text-sm font-bold justify-center disabled:opacity-60"
           >
-            {submitting ? 'Sending request…' : (instantBook ? '⚡ Book Instantly' : '→ Request to Book')}
+            {submitting
+              ? (paymentsOn ? 'Opening secure checkout…' : 'Sending request…')
+              : (instantBook ? '⚡ Book Instantly' : '→ Request to Book')}
           </button>
         )}
 
@@ -413,7 +423,11 @@ function BookingCard({ listing }) {
         )}
 
         <p className="text-xs text-center text-rl-gray-2">
-          You won't be charged yet — payments are not live.
+          {paymentsOn
+            ? (instantBook
+              ? 'You pay securely with Stripe. Free cancellation before your start date.'
+              : "Your card is held, not charged, until the owner accepts. If they decline, the hold is released.")
+            : "You won't be charged yet — payments are not live."}
         </p>
 
         {/* Contact owner */}

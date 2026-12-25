@@ -81,3 +81,9 @@ services:
       # Optional: comma-separated support agent emails (agents can also be added in the help desk)
       - key: SUPPORT_EMAILS
         sync: false
+      # Stripe payments: signing secret of the webhook pointing at /api/payments/webhook
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      # Stripe publishable key (pk_test_ until launch); read at build time
+      - key: VITE_STRIPE_PUBLISHABLE_KEY
+        sync: false

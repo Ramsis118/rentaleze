@@ -7,6 +7,7 @@ import { requireStaff, isAdmin, isStaff } from '../middleware/auth.js'
 import { safeNotify, bookingEvent } from '../services/notify.js'
 import { generateLabelsForBooking, voidLabelsForBooking, getShipments } from '../services/shipping.js'
 import { sendPasswordReset } from './auth.js'
+import { releasePayment, refundPayment } from '../services/bookingPayments.js'
 import { createTicket, toTicket, ticketMessages, CATEGORIES, PRIORITIES, STATUSES } from './support.js'
 
 const router = Router()
@@ -224,6 +225,13 @@ function bookingCard(bookingId) {
             ? { name: b.shipping_name, line1: b.shipping_address, city: b.shipping_city, state: b.shipping_state, zip: b.shipping_zip }
             : null,
         shipments: b.fulfillment === 'shipping' ? getShipments(b.id, 'owner') : [],
+        payment: {
+            status: b.payment_status || 'none',          // none | authorized | captured | released | refunded | refund_failed
+            paymentIntentId: b.payment_intent_id || null, // look it up in the Stripe Dashboard
+            ownerPayout: b.owner_payout ?? null,
+            payoutStatus: b.payout_status || null,        // waiting_for_owner | paid | failed
+            transferId: b.transfer_id || null
+        },
         canCancel: ['requested', 'accepted', 'active'].includes(b.status)
     }
 }
@@ -294,7 +302,10 @@ router.post('/bookings/:id/cancel', async (req, res) => {
         WHERE id = ? AND status = ?`).run(`Cancelled by Rentaleze support: ${reason}`, b.id, b.status)
     if (!r.changes) return res.status(409).json({ error: 'The booking just changed. Refresh and try again.' })
     if (b.fulfillment === 'shipping') await voidLabelsForBooking(b.id).catch(err => console.error('Void error:', err))
-    audit(req, 'support_cancel_booking', 'booking', b.id, { reason, from: b.status })
+    // Give the renter their money back: release a card hold, or refund a captured payment
+    await releasePayment(b).catch(err => console.error('Release error:', err))
+    await refundPayment(b).catch(err => console.error('Refund error:', err))
+    audit(req, 'support_cancel_booking', 'booking', b.id, { reason, from: b.status, payment: b.payment_status || 'none' })
     noteOnTickets(b.id, req.user.id, `Booking cancelled by ${req.user.first_name}: ${reason}`)
     bookingEvent(b.id, 'cancel', { bySupport: true, reason })
     res.json(bookingCard(b.id))
