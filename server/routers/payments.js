@@ -20,6 +20,12 @@ router.get('/config', (req, res) => {
     })
 })
 
+// The signed-in person's billing options (business invoice terms, if approved)
+router.get('/me', authenticate, (req, res) => {
+    const u = db.prepare('SELECT invoice_terms_days, company_name FROM users WHERE id = ?').get(req.user.id)
+    res.json({ invoiceTermsDays: u?.invoice_terms_days || null, companyName: u?.company_name || null })
+})
+
 // ─── Owner plans: Boost and Pro ───
 router.get('/plans', authenticate, async (req, res) => {
     try { res.json(await proSummary(req.user.id)) } catch (err) { res.status(500).json({ error: 'Could not load your plan.' }) }

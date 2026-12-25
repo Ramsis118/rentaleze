@@ -107,9 +107,86 @@ export default function PaymentsPage() {
                 )}
             </section>
 
+            <ProPlanCard />
+
             <p className="text-xs text-rl-gray mt-4">
                 See each rental's payment on your <Link to="/dashboard/bookings" className="underline">Bookings</Link> page.
             </p>
         </div>
+    )
+}
+
+
+// Rentaleze Pro: $15/month, lower owner fee, unlimited listings, Pro badge
+function ProPlanCard() {
+    const [searchParams, setSearchParams] = useSearchParams()
+    const [plan, setPlan] = useState(null)
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState('')
+    const [notice, setNotice] = useState('')
+
+    useEffect(() => {
+        const result = searchParams.get('pro')
+        const sessionId = searchParams.get('session_id')
+        if (result) setSearchParams({}, { replace: true })
+        const load = result === 'success'
+            ? api.request('/payments/pro/sync', { method: 'POST', body: JSON.stringify({ sessionId }) })
+            : api.request('/payments/plans')
+        load.then(p => {
+            setPlan(p)
+            if (result === 'success') setNotice(p.pro ? 'Welcome to Rentaleze Pro! Your lower fee applies to new bookings.' : 'Payment received. Pro turns on in a moment, refresh shortly.')
+            if (result === 'cancelled') setNotice('No changes made. You were not charged.')
+        }).catch(err => setError(err.message))
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [])
+
+    const pct = (n) => `${Math.round(n * 100)}%`
+    const endDate = (iso) => (iso ? new Date(iso).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) : '')
+
+    const subscribe = async () => {
+        setBusy(true); setError('')
+        try { window.location.assign((await api.request('/payments/pro', { method: 'POST' })).url) }
+        catch (err) { setError(err.message); setBusy(false) }
+    }
+    const toggleCancel = async (cancel) => {
+        setBusy(true); setError('')
+        try { setPlan(await api.request('/payments/pro/cancel', { method: 'POST', body: JSON.stringify({ cancel }) })) }
+        catch (err) { setError(err.message) }
+        setBusy(false)
+    }
+
+    if (!plan && !error) return null
+    return (
+        <section className="border border-rl-gray-3 rounded-xl p-5 bg-white mt-6">
+            <div className="flex items-center gap-2 mb-1">
+                <h2 className="font-bold text-rl-dark">⭐ Rentaleze Pro</h2>
+                {plan?.pro && <span className="text-[10px] font-bold text-white bg-rl-dark rounded px-1.5 py-0.5">PRO</span>}
+            </div>
+            {notice && <p className="text-sm text-emerald-700 mb-2">{notice}</p>}
+            {error && <p className="text-sm text-red-600 mb-2">{error}</p>}
+            {plan && (plan.pro ? (
+                <>
+                    <p className="text-sm text-rl-gray mb-3">
+                        You pay a {pct(plan.proFee)} fee instead of {pct(plan.standardFee)}, can list as many items as you like, and show a Pro badge.
+                        {' '}{plan.cancelAtPeriodEnd ? `Pro ends on ${endDate(plan.periodEnd)}.` : `Renews ${endDate(plan.periodEnd)} for $${plan.price}.`}
+                    </p>
+                    <button disabled={busy} onClick={() => toggleCancel(!plan.cancelAtPeriodEnd)} className="btn-outline text-sm disabled:opacity-60">
+                        {busy ? 'Saving…' : plan.cancelAtPeriodEnd ? 'Keep Pro' : 'Cancel at end of month'}
+                    </button>
+                </>
+            ) : (
+                <>
+                    <ul className="text-sm text-rl-dark-3 space-y-1 mb-3">
+                        <li>✓ Owner fee {pct(plan.proFee)} instead of {pct(plan.standardFee)}</li>
+                        <li>✓ Unlimited live listings (free accounts: {plan.freeListingLimit}; you have {plan.activeListings})</li>
+                        <li>✓ Pro badge on your listings</li>
+                    </ul>
+                    <button disabled={busy} onClick={subscribe} className="btn-primary text-sm disabled:opacity-60">
+                        {busy ? 'Opening Stripe…' : `Get Pro for $${plan.price}/month`}
+                    </button>
+                    <p className="text-xs text-rl-gray mt-2">Cancel any time; Pro stays on until the end of the month you paid for.</p>
+                </>
+            ))}
+        </section>
     )
 }

@@ -62,6 +62,7 @@ export default function ListingCard({ listing }) {
         <div className="absolute bottom-3 left-3 bg-white/95 backdrop-blur-sm text-rl-dark font-bold text-sm px-3 py-1.5 rounded-xl shadow-sm">
           <span className="text-rl-blue-600">${listing.pricePerDay}</span>
           <span className="text-rl-gray font-normal text-xs"> / day</span>
+          {listing.pricePerWeek && <span className="block text-[10px] font-semibold text-emerald-700 leading-tight">${listing.pricePerWeek} / week</span>}
         </div>
 
         {/* Wishlist button */}
@@ -72,12 +73,15 @@ export default function ListingCard({ listing }) {
           <HeartIcon filled={liked} />
         </button>
 
-        {/* Verified badge */}
-        {listing.verified && (
-          <div className="absolute top-3 left-3 bg-rl-blue/90 text-white text-xs font-semibold px-2.5 py-1 rounded-full">
-            Verified
-          </div>
-        )}
+        {/* Verified / Boosted badges */}
+        <div className="absolute top-3 left-3 flex gap-1.5">
+          {listing.boosted && (
+            <span className="bg-amber-400 text-rl-dark text-xs font-bold px-2.5 py-1 rounded-full">Featured</span>
+          )}
+          {listing.verified && (
+            <span className="bg-rl-blue/90 text-white text-xs font-semibold px-2.5 py-1 rounded-full">Verified</span>
+          )}
+        </div>
       </div>
 
       {/* Body */}
@@ -134,6 +138,7 @@ export default function ListingCard({ listing }) {
           </span>
         )}
         <span className="text-xs text-rl-gray">{listing.ownerName}</span>
+        {listing.ownerPro && <span className="text-[10px] font-bold text-white bg-rl-dark rounded px-1.5 py-0.5">PRO</span>}
         {listing.distance && (
           <span className="ml-auto text-xs text-rl-gray-2">{listing.distance}</span>
         )}

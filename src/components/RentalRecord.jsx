@@ -12,7 +12,7 @@ const when = (s) => {
 }
 const cap = (s) => (s ? String(s).replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase()) : '—')
 
-const PAYMENT = { none: 'Not paid', authorized: 'Card held', captured: 'Paid', released: 'Hold released', refunded: 'Refunded', refund_failed: 'Refund failed' }
+const PAYMENT = { none: 'Not paid', authorized: 'Card held', captured: 'Paid', released: 'Hold released', refunded: 'Refunded', partly_refunded: 'Partly refunded', refund_failed: 'Refund failed' }
 const POLICY_CLS = { active: 'bg-emerald-100 text-emerald-700', quoted: 'bg-amber-100 text-amber-800', expired: 'bg-rl-gray-4 text-rl-dark-3', cancelled: 'bg-red-100 text-red-700', none: 'bg-rl-gray-4 text-rl-gray' }
 
 const Pill = ({ cls, children }) => <span className={`inline-block text-[11px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${cls}`}>{children}</span>
@@ -247,7 +247,16 @@ export default function RentalRecord({ record: r, onSaveInsurance, onSendChat })
                     <Row k="Rental" v={currency(r.money.rental)} />
                     <Row k="Service fee" v={currency(r.money.serviceFee)} />
                     <Row k="Shipping" v={currency(r.money.shippingFee)} />
+                    {r.money.tax > 0 && <Row k="Sales tax" v={currency(r.money.tax)} />}
+                    {r.money.priceBreakdown?.lines?.length > 1 && (
+                        <Row k="Priced as" v={r.money.priceBreakdown.lines.map(x => `${x.count} ${x.unit}${x.count > 1 ? 's' : ''}`).join(' + ')} />
+                    )}
                     {r.money.total !== undefined && <Row k="Total charged" v={<b>{currency(r.money.total)}</b>} />}
+                    {r.money.payMethod === 'invoice' && <Row k="Billed by" v={`Invoice${r.money.invoiceStatus ? ` (${cap(r.money.invoiceStatus)})` : ''}`} />}
+                    {r.money.cancellationPolicy && <Row k="Cancellation policy" v={cap(r.money.cancellationPolicy)} />}
+                    {r.money.deposit > 0 && <Row k="Damage deposit (if needed)" v={currency(r.money.deposit)} />}
+                    {r.money.refunded > 0 && <Row k="Refunded" v={currency(r.money.refunded)} />}
+                    {r.money.lateFee > 0 && <Row k="Late fee" v={`${currency(r.money.lateFee)} · ${r.money.lateDays} day${r.money.lateDays === 1 ? '' : 's'} late${r.money.lateFeeStatus ? ` · ${cap(r.money.lateFeeStatus)}` : ''}`} />}
                     <Row k="Payment" v={PAYMENT[r.money.paymentStatus] || cap(r.money.paymentStatus)} />
                     {r.money.ownerPayout !== undefined && <Row k="Owner payout" v={`${currency(r.money.ownerPayout)}${r.money.payoutStatus ? ` · ${cap(r.money.payoutStatus)}` : ''}`} />}
                     {staff && <>

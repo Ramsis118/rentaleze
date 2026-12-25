@@ -141,14 +141,36 @@ function ShippingPanel({ booking, onChanged }) {
 // One line about the money, in plain words
 function moneyLine(b) {
     const p = b.paymentStatus
-    if (b.role === 'renter') {
-        if (p === 'authorized') return `${currency(b.total)} is held on your card. You're only charged if the owner accepts.`
-        if (p === 'captured') return `Paid ${currency(b.total)}.`
-        if (p === 'released') return 'The hold on your card was released. You were not charged.'
-        if (p === 'refunded') return `Refunded ${currency(b.total)} to your card (allow 5–10 days).`
-        if (p === 'refund_failed') return "Your refund is being handled by our team — you don't need to do anything."
-        return ''
+    const extras = []
+    if (b.lateFee > 0) {
+        const how = b.lateFeeStatus === 'charged' ? 'charged to the card on file' : b.lateFeeStatus === 'invoiced' ? 'sent as an invoice' : b.lateFeeStatus === 'paid' ? 'paid' : 'due'
+        extras.push(b.role === 'renter'
+            ? `Late return fee ${currency(b.lateFee)} (${b.lateDays} day${b.lateDays === 1 ? '' : 's'}), ${how}.`
+            : `${b.lateDays} day${b.lateDays === 1 ? '' : 's'} late; your share of the ${currency(b.lateFee)} late fee is included.`)
     }
+    const main = (() => {
+        if (b.payMethod === 'invoice') {
+            if (b.role === 'owner') return b.invoiceStatus === 'paid' ? `Invoice paid. You'll get ${currency(b.ownerPayout)} after the item is returned.` : 'Business renter, billed by invoice.'
+            if (b.invoiceStatus === 'open') return `Invoice for ${currency(b.total)} emailed to your company.`
+            if (b.invoiceStatus === 'paid') return `Invoice paid (${currency(b.total)}).`
+            if (b.invoiceStatus === 'void') return 'Invoice cancelled.'
+            return 'You’ll be invoiced when the owner confirms.'
+        }
+        if (b.role === 'renter') {
+            if (p === 'authorized') return `${currency(b.total)} is held on your card. You're only charged if the owner accepts.`
+            if (p === 'captured') return `Paid ${currency(b.total)}.`
+            if (p === 'released') return 'The hold on your card was released. You were not charged.'
+            if (p === 'refunded') return `Refunded ${currency(b.refundAmount ?? b.total)} to your card (allow 5–10 days).`
+            if (p === 'partly_refunded') return `Refunded ${currency(b.refundAmount)} under the ${b.cancellationPolicy} cancellation policy (allow 5–10 days).`
+            if (p === 'refund_failed') return "Your refund is being handled by our team — you don't need to do anything."
+            return ''
+        }
+        return null
+    })()
+    if (main !== null) return [main, ...extras].filter(Boolean).join(' ')
+    return [ownerMoney(b, p), ...extras].filter(Boolean).join(' ')
+}
+function ownerMoney(b, p) {
     if (b.payoutStatus === 'paid') return `Sent ${currency(b.ownerPayout)} to your payout account. Stripe deposits it to your bank.`
     if (b.payoutStatus === 'waiting_for_owner') return `${currency(b.ownerPayout)} is ready for you — set up payouts to receive it.`
     if (b.payoutStatus === 'failed') return 'Your payout hit a problem. Open Payments to check your payout setup.'
@@ -181,7 +203,23 @@ function BookingRow({ booking, onChanged }) {
         setBusy(null)
     }
 
-    const press = (action) => (actionFor(booking, action).confirm ? setConfirming(action) : run(action))
+    // Cancelling: show exactly what comes back under the cancellation policy before confirming
+    const [preview, setPreview] = useState(null)
+    const press = async (action) => {
+        if (action === 'cancel' && booking.status !== 'awaiting_payment') {
+            setPreview(null)
+            setConfirming('cancel')
+            try { setPreview(await api.request(`/bookings/${booking.id}/cancel-preview`)) } catch { /* fall back to the plain question */ }
+            return
+        }
+        return actionFor(booking, action).confirm ? setConfirming(action) : run(action)
+    }
+    const confirmText = (a) => {
+        if (a !== 'cancel' || !preview) return actionFor(booking, a).confirm
+        if (preview.by === 'owner') return `Cancel? ${booking.renterName} gets a full refund${preview.charged ? ` of ${currency(preview.refund)}` : ''}.`
+        if (!preview.charged) return `Cancel? ${preview.explanation}`
+        return `Cancel? You'll get ${currency(preview.refund)} back${preview.full ? '' : ` of ${currency(preview.refund + preview.kept)}`}. ${preview.explanation}`
+    }
 
     return (
         <div className="border border-rl-gray-3 rounded-xl p-4 sm:p-5 bg-white flex flex-col sm:flex-row gap-4 items-start">
@@ -240,7 +278,7 @@ function BookingRow({ booking, onChanged }) {
                 {booking.actions.length > 0 && (
                     confirming ? (
                         <div className="flex flex-wrap items-center gap-2 mt-4">
-                            <span className="text-sm text-rl-dark">{actionFor(booking, confirming).confirm}</span>
+                            <span className="text-sm text-rl-dark">{confirmText(confirming)}</span>
                             <button disabled={!!busy} onClick={() => run(confirming)} className="btn-primary text-xs py-1.5 px-3 disabled:opacity-60">
                                 {busy ? 'Saving…' : 'Yes'}
                             </button>

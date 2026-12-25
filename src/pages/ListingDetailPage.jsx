@@ -3,6 +3,14 @@ import { useParams, Link, useNavigate } from 'react-router-dom'
 import api from '../api'
 import { useAuth } from '../context/AuthContext'
 import Footer from '../components/Footer'
+import AvailabilityCalendar, { rangesOverlap } from '../components/AvailabilityCalendar'
+import { priceRental, describePrice } from '../utils/pricing'
+
+const POLICY_TEXT = {
+  flexible: ['Flexible', 'Full refund until 24 hours before the rental starts.'],
+  moderate: ['Moderate', 'Full refund until 5 days before the start, then 50% back.'],
+  strict: ['Strict', '50% back until 7 days before the start, then no refund.']
+}
 
 // ─── Icon helpers ──────────────────────────────────────────────────────────────
 const StarIcon = ({ filled = true }) => (
@@ -217,16 +225,41 @@ function BookingCard({ listing }) {
 
   const msPerDay = 86400000
   const days = Math.max(1, Math.round((new Date(endDate) - new Date(startDate)) / msPerDay))
-  const rentalTotal = days * listing.pricePerDay
+  // Same price math as the server: cheapest mix of daily / weekly / monthly rates
+  const price = priceRental({ days, daily: listing.pricePerDay, weekly: listing.pricePerWeek, monthly: listing.pricePerMonth })
+  const rentalTotal = price.total
   const serviceFee = Math.round(rentalTotal * 0.12 * 100) / 100
   const shippingFee = shipping && quote ? quote.fee : 0
   const total = Math.round((rentalTotal + serviceFee + shippingFee) * 100) / 100
   const instantBook = listing.instantBook
   const money = (n) => `$${Number.isInteger(n) ? n : n.toFixed(2)}`
   const [paymentsOn, setPaymentsOn] = useState(false)
+  const [ranges, setRanges] = useState([])
+  const [showCal, setShowCal] = useState(false)
+  const [billing, setBilling] = useState(null)
+  const [payByInvoice, setPayByInvoice] = useState(false)
+  const [msgOpen, setMsgOpen] = useState(false)
+  const [msgText, setMsgText] = useState('')
+  const [msgError, setMsgError] = useState('')
   useEffect(() => {
     api.getPaymentsConfig().then(c => setPaymentsOn(!!c.enabled)).catch(() => {})
-  }, [])
+    api.request(`/listings/${listing.id}/availability`).then(d => setRanges(d.ranges || [])).catch(() => {})
+  }, [listing.id])
+  useEffect(() => {
+    if (user) api.request('/payments/me').then(setBilling).catch(() => {})
+  }, [user])
+  const datesTaken = rangesOverlap(ranges, startDate, endDate)
+  const policy = POLICY_TEXT[listing.cancellationPolicy] || POLICY_TEXT.moderate
+
+  const sendMessage = async () => {
+    if (!user) { navigate('/login', { state: { from: `/listing/${listing.id}` } }); return }
+    if (!msgText.trim()) return
+    setMsgError('')
+    try {
+      const r = await api.request('/messages', { method: 'POST', body: JSON.stringify({ listingId: listing.id, recipientId: listing.ownerId, text: msgText.trim() }) })
+      navigate(`/dashboard/messages?c=${r.conversationId}`)
+    } catch (err) { setMsgError(err.message) }
+  }
 
   const handleBook = async () => {
     setBookingError('')
@@ -238,6 +271,10 @@ function BookingCard({ listing }) {
       setBookingError('End date must be after the start date.')
       return
     }
+    if (datesTaken) {
+      setBookingError('Some of those dates aren’t available. Pick different dates on the calendar.')
+      return
+    }
     if (shipping && (!address.line1.trim() || !address.city.trim() || !/^[A-Z]{2}$/.test(address.state) || !/^\d{5}$/.test(address.zip))) {
       setBookingError('Add your full delivery address (street, city, 2-letter state, 5-digit ZIP).')
       return
@@ -246,6 +283,7 @@ function BookingCard({ listing }) {
     try {
       const booking = await api.createBooking({
         listingId: listing.id, startDate, endDate, fulfillment,
+        ...(payByInvoice ? { payMethod: 'invoice' } : {}),
         ...(shipping ? {
           shippingAddress: address.line1, shippingCity: address.city, shippingState: address.state, shippingZip: address.zip
         } : {})
@@ -291,6 +329,11 @@ function BookingCard({ listing }) {
           <span className="text-2xl font-extrabold text-rl-dark">${listing.pricePerDay}</span>
           <span className="text-rl-gray text-sm">/ day</span>
         </div>
+        {(listing.pricePerWeek || listing.pricePerMonth) && (
+          <p className="text-xs text-emerald-700 font-semibold mt-0.5">
+            {[listing.pricePerWeek && `$${listing.pricePerWeek}/week`, listing.pricePerMonth && `$${listing.pricePerMonth}/month`].filter(Boolean).join(' · ')}
+          </p>
+        )}
         {listing.reviewCount > 0 && (
           <div className="flex items-center gap-1 mt-0.5">
             <StarIcon />
@@ -337,9 +380,18 @@ function BookingCard({ listing }) {
               </div>
             </div>
           </div>
-          <p className="text-xs text-rl-blue-600 font-medium mt-2 text-center">
-            {days} day{days !== 1 ? 's' : ''} selected
+          <p className={`text-xs font-medium mt-2 text-center ${datesTaken ? 'text-red-600' : 'text-rl-blue-600'}`}>
+            {datesTaken ? 'Some of these dates aren’t available' : `${days} day${days !== 1 ? 's' : ''} selected`}
+            {' · '}
+            <button type="button" onClick={() => setShowCal(s => !s)} className="underline">{showCal ? 'Hide calendar' : 'See calendar'}</button>
           </p>
+          {showCal && (
+            <div className="mt-3 border border-rl-gray-3 rounded-xl p-3">
+              <AvailabilityCalendar months={1} ranges={ranges} selected={{ start: startDate, end: endDate }}
+                onSelect={(r) => { setStartDate(r.start); setEndDate(r.end) }} />
+              <p className="text-[11px] text-rl-gray-2 mt-1">Click your first day, then your last day.</p>
+            </div>
+          )}
         </div>
 
         {/* Delivery */}
@@ -371,7 +423,10 @@ function BookingCard({ listing }) {
         {/* Price breakdown */}
         <div className="space-y-2 pt-1">
           <div className="flex justify-between text-sm">
-            <span className="text-rl-gray">${listing.pricePerDay} × {days} day{days !== 1 ? 's' : ''}</span>
+            <span className="text-rl-gray">
+              {describePrice(price)}
+              {price.savings > 0 && <span className="block text-[11px] text-emerald-700 font-semibold">You save {money(price.savings)} with the {price.lines[0].unit}ly rate</span>}
+            </span>
             <span className="text-rl-dark font-medium">{money(rentalTotal)}</span>
           </div>
           <div className="flex justify-between text-sm">
@@ -394,7 +449,22 @@ function BookingCard({ listing }) {
             <span className="text-rl-dark">Total</span>
             <span className="text-rl-dark">{money(total)}</span>
           </div>
+          {!isOwnListing && (
+            <div className="text-[11px] text-rl-gray-2 space-y-1 pt-1">
+              {listing.deposit > 0 && !payByInvoice && <p><span className="font-semibold text-rl-dark">Damage deposit {money(listing.deposit)}:</span> not charged now. Your card is saved and charged only if a damage claim is approved.</p>}
+              <p><span className="font-semibold text-rl-dark">Late returns:</span> 1.5× the daily price ({money(listing.pricePerDay * 1.5)}) per late day.</p>
+              <p><span className="font-semibold text-rl-dark">{policy[0]} cancellation:</span> {policy[1]}</p>
+            </div>
+          )}
         </div>
+
+        {/* Business accounts: pay by invoice */}
+        {!isOwnListing && billing?.invoiceTermsDays && (
+          <label className="flex items-start gap-2 text-sm bg-rl-gray-4 rounded-xl p-3 cursor-pointer">
+            <input type="checkbox" className="mt-0.5" checked={payByInvoice} onChange={e => setPayByInvoice(e.target.checked)} />
+            <span><span className="font-semibold text-rl-dark">Pay by invoice</span><span className="block text-xs text-rl-gray">{billing.companyName}: Net {billing.invoiceTermsDays}. The invoice is emailed when the owner confirms.</span></span>
+          </label>
+        )}
 
         {/* CTA */}
         {isOwnListing ? (
@@ -423,25 +493,37 @@ function BookingCard({ listing }) {
         )}
 
         <p className="text-xs text-center text-rl-gray-2">
-          {paymentsOn
-            ? (instantBook
-              ? 'You pay securely with Stripe. Free cancellation before your start date.'
-              : "Your card is held, not charged, until the owner accepts. If they decline, the hold is released.")
-            : "You won't be charged yet — payments are not live."}
+          {payByInvoice
+            ? 'No card needed. Rentaleze emails your company an invoice once the owner confirms.'
+            : paymentsOn
+              ? (instantBook
+                ? 'You pay securely with Stripe.'
+                : "Your card is held, not charged, until the owner accepts. If they decline, the hold is released.")
+              : "You won't be charged yet — payments are not live."}
         </p>
 
         {/* Contact owner */}
-        {!isOwnListing && (
-          <button className="btn-outline w-full py-2.5 text-sm justify-center">
+        {!isOwnListing && (msgOpen ? (
+          <div className="space-y-2">
+            <textarea className="input-field text-sm min-h-[80px]" value={msgText} onChange={e => setMsgText(e.target.value)} maxLength={4000}
+              placeholder={`Ask ${listing.ownerName.split(' ')[0]} about the item, pickup times, or what's included…`} />
+            <div className="flex gap-2">
+              <button type="button" onClick={sendMessage} disabled={!msgText.trim()} className="btn-primary flex-1 py-2 text-sm justify-center disabled:opacity-60">Send</button>
+              <button type="button" onClick={() => setMsgOpen(false)} className="btn-outline py-2 text-sm">Cancel</button>
+            </div>
+            {msgError && <p className="text-xs text-red-600">{msgError}</p>}
+          </div>
+        ) : (
+          <button type="button" onClick={() => (user ? setMsgOpen(true) : navigate('/login', { state: { from: `/listing/${listing.id}` } }))} className="btn-outline w-full py-2.5 text-sm justify-center">
             Message {listing.ownerName.split(' ')[0]}
           </button>
-        )}
+        ))}
 
         {/* Trust note */}
         <div className="flex items-start gap-2 pt-1">
           <span className="text-rl-blue shrink-0 mt-0.5"><ShieldIcon /></span>
           <p className="text-xs text-rl-gray-2 leading-relaxed">
-            You can cancel any time before pickup. <span className="font-semibold text-rl-dark">Damage protection is coming soon</span> — until then, read the owner's rules and photograph the item at pickup.
+            Photograph the item at pickup and return; those photos back up any damage claim. <span className="font-semibold text-rl-dark">Damage protection insurance is coming soon.</span>
           </p>
         </div>
       </div>

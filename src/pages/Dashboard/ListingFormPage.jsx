@@ -2,8 +2,60 @@ import React, { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import api from '../../api'
 import { CATEGORIES } from '../../data/listings'
+import AvailabilityCalendar from '../../components/AvailabilityCalendar'
 
 const CONDITIONS = ['New', 'Like New', 'Good', 'Fair']
+export const CANCEL_POLICIES = [
+    { id: 'flexible', label: 'Flexible', summary: 'Full refund until 24 hours before. No refund after that.' },
+    { id: 'moderate', label: 'Moderate', summary: 'Full refund until 5 days before. 50% back after that.' },
+    { id: 'strict', label: 'Strict', summary: '50% back until 7 days before. No refund after that.' }
+]
+
+// Owner's calendar: block dates when the item isn't available
+function OwnerCalendar({ listingId }) {
+    const [ranges, setRanges] = useState([])
+    const [sel, setSel] = useState(null)
+    const [note, setNote] = useState('')
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState('')
+    useEffect(() => { api.request(`/listings/${listingId}/availability`).then(d => setRanges(d.ranges)).catch(() => {}) }, [listingId])
+    const block = async () => {
+        if (!sel) return
+        setBusy(true); setError('')
+        try {
+            const d = await api.request(`/listings/${listingId}/blocks`, { method: 'POST', body: JSON.stringify({ startDate: sel.start, endDate: sel.end, note }) })
+            setRanges(d.ranges); setSel(null); setNote('')
+        } catch (err) { setError(err.message) } finally { setBusy(false) }
+    }
+    const unblock = async (id) => {
+        try { setRanges((await api.request(`/listings/${listingId}/blocks/${id}`, { method: 'DELETE' })).ranges) } catch (err) { setError(err.message) }
+    }
+    const fmt = (s) => new Date(`${s}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+    const lastDay = (end) => { const d = new Date(`${end}T12:00:00`); d.setDate(d.getDate() - 1); return d.toISOString().slice(0, 10) }
+    return (
+        <div className="border border-rl-gray-3 rounded-xl p-4 space-y-3">
+            <div>
+                <p className="text-sm font-bold text-rl-dark">Availability</p>
+                <p className="text-xs text-rl-gray">Click the first and last day you can't rent it out (vacation, repairs, your own use). Booked dates show in red.</p>
+            </div>
+            <AvailabilityCalendar ranges={ranges} selected={sel} onSelect={setSel} />
+            {sel && (
+                <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm text-rl-dark">{fmt(sel.start)} – {fmt(lastDay(sel.end))}</span>
+                    <input className="input-field py-1.5 text-sm flex-1 min-w-[140px]" value={note} onChange={e => setNote(e.target.value)} maxLength={200} placeholder="Note for yourself (optional)" />
+                    <button type="button" disabled={busy} onClick={block} className="btn-primary text-sm py-1.5 disabled:opacity-60">Block these dates</button>
+                </div>
+            )}
+            {ranges.filter(r => r.kind === 'blocked').map(r => (
+                <div key={r.id} className="flex items-center justify-between text-sm bg-rl-gray-4 rounded-lg px-3 py-1.5">
+                    <span>{fmt(r.start)} – {fmt(lastDay(r.end))}{r.note ? ` · ${r.note}` : ''}</span>
+                    <button type="button" onClick={() => unblock(r.id)} className="text-xs font-semibold text-red-600 hover:underline">Unblock</button>
+                </div>
+            ))}
+            {error && <p className="text-xs text-red-600">{error}</p>}
+        </div>
+    )
+}
 const MAX_PHOTOS = 10
 
 const EMPTY = {
@@ -11,6 +63,10 @@ const EMPTY = {
     category: '',
     description: '',
     pricePerDay: '',
+    pricePerWeek: '',
+    pricePerMonth: '',
+    cancellationPolicy: 'moderate',
+    pickupZip: '',
     condition: '',
     serialNumber: '',
     itemValue: '',
@@ -79,6 +135,10 @@ export default function ListingFormPage() {
                     category: l.category,
                     description: l.description || '',
                     pricePerDay: String(l.pricePerDay),
+                    pricePerWeek: l.pricePerWeek ? String(l.pricePerWeek) : '',
+                    pricePerMonth: l.pricePerMonth ? String(l.pricePerMonth) : '',
+                    cancellationPolicy: l.cancellationPolicy || 'moderate',
+                    pickupZip: l.pickupZip || '',
                     condition: l.condition || '',
                     serialNumber: l.serialNumber || '',
                     itemValue: l.itemValue != null ? String(l.itemValue) : '',
@@ -163,6 +223,10 @@ export default function ListingFormPage() {
             category: form.category,
             description: form.description,
             pricePerDay: Number(form.pricePerDay),
+            pricePerWeek: form.pricePerWeek === '' ? null : Number(form.pricePerWeek),
+            pricePerMonth: form.pricePerMonth === '' ? null : Number(form.pricePerMonth),
+            cancellationPolicy: form.cancellationPolicy,
+            pickupZip: form.pickupZip.trim() || null,
             condition: form.condition || null,
             serialNumber: form.serialNumber.trim() || null,
             itemValue: form.itemValue === '' ? null : Number(form.itemValue),
@@ -283,11 +347,43 @@ export default function ListingFormPage() {
                                 value={form.pricePerDay} onChange={set('pricePerDay')} placeholder="35" />
                         </div>
                     </Field>
-                    <Field label="Pickup location" hint="City and state only — your exact address is never shown.">
-                        <input className="input-field" value={form.location} onChange={set('location')} maxLength={120}
-                            placeholder="Atlanta, GA" />
+                    <div className="grid grid-cols-[110px_1fr] gap-3">
+                        <Field label="Pickup ZIP">
+                            <input className="input-field" inputMode="numeric" value={form.pickupZip} onChange={set('pickupZip')} maxLength={5} placeholder="30303" />
+                        </Field>
+                        <Field label="Area shown" hint="Only the area and distance are shown, never your address.">
+                            <input className="input-field" value={form.location} onChange={set('location')} maxLength={120}
+                                placeholder="Filled in from the ZIP" />
+                        </Field>
+                    </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <Field label="Weekly price (optional)" hint={form.pricePerDay ? `Less than 7 days at the daily price ($${Math.round(form.pricePerDay * 7)})` : 'A discount for 7+ day rentals'}>
+                        <div className="relative">
+                            <span className="absolute left-4 top-1/2 -translate-y-1/2 text-rl-gray">$</span>
+                            <input className="input-field pl-8" type="number" min="1" step="1" value={form.pricePerWeek} onChange={set('pricePerWeek')} placeholder={form.pricePerDay ? String(Math.round(form.pricePerDay * 5)) : '150'} />
+                        </div>
+                    </Field>
+                    <Field label="Monthly price (optional)" hint={form.pricePerDay ? `Less than 30 days at the daily price ($${Math.round(form.pricePerDay * 30)})` : 'A discount for 30+ day rentals'}>
+                        <div className="relative">
+                            <span className="absolute left-4 top-1/2 -translate-y-1/2 text-rl-gray">$</span>
+                            <input className="input-field pl-8" type="number" min="1" step="1" value={form.pricePerMonth} onChange={set('pricePerMonth')} placeholder={form.pricePerDay ? String(Math.round(form.pricePerDay * 15)) : '500'} />
+                        </div>
                     </Field>
                 </div>
+
+                <Field label="Cancellation policy" hint="What renters get back if they cancel after you accept. If you cancel, they always get a full refund.">
+                    <div className="grid sm:grid-cols-3 gap-2">
+                        {CANCEL_POLICIES.map(p => (
+                            <label key={p.id} className={`border rounded-xl p-3 cursor-pointer text-sm ${form.cancellationPolicy === p.id ? 'border-rl-blue bg-rl-blue-50' : 'border-rl-gray-3'}`}>
+                                <input type="radio" name="policy" className="sr-only" checked={form.cancellationPolicy === p.id} onChange={() => setForm(f => ({ ...f, cancellationPolicy: p.id }))} />
+                                <span className="block font-bold text-rl-dark">{p.label}</span>
+                                <span className="block text-xs text-rl-gray mt-0.5">{p.summary}</span>
+                            </label>
+                        ))}
+                    </div>
+                </Field>
 
                 <Field label="Description">
                     <textarea className="input-field min-h-[120px]" value={form.description} onChange={set('description')}
@@ -363,6 +459,10 @@ export default function ListingFormPage() {
                         </div>
                     </div>
                 )}
+
+                {isEdit
+                    ? <OwnerCalendar listingId={id} />
+                    : <p className="text-xs text-rl-gray">After you publish, you can block dates on this listing's calendar from its edit page.</p>}
 
                 <details className="border border-rl-gray-3 rounded-xl p-4" open={Boolean(form.includesText || form.rulesText || form.specsText)}>
                     <summary className="text-sm font-bold text-rl-dark cursor-pointer">More details (optional)</summary>

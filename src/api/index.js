@@ -284,6 +284,24 @@ class ApiClient {
         return this.request(`/admin${path}`, { method, ...(body ? { body: JSON.stringify(body) } : {}) })
     }
 
+    // Download a file that needs the login token (e.g. a database backup) and save it
+    async downloadFile(endpoint, filename, retried = false) {
+        const res = await fetch(`${API_BASE}${endpoint}`, { headers: this.accessToken ? { Authorization: `Bearer ${this.accessToken}` } : {} })
+        if (res.status === 401 && !retried && await this.refreshSession()) return this.downloadFile(endpoint, filename, true)
+        if (!res.ok) {
+            const data = await res.json().catch(() => ({}))
+            throw new Error(data.error || `Download failed (${res.status})`)
+        }
+        const url = URL.createObjectURL(await res.blob())
+        const a = document.createElement('a')
+        a.href = url
+        a.download = filename
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
+    }
+
     // ─── Payments (Stripe) ───
     async getPaymentsConfig() {
         return this.request('/payments/config')

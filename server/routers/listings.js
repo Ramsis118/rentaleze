@@ -11,6 +11,7 @@ import { itemNo } from '../services/rentalRecord.js'
 import { lookupZip, milesBetween, boundingBox } from '../services/geo.js'
 import { unavailableRanges, addBlock, removeBlock } from '../services/calendar.js'
 import { isProUser, listingLimitError, nowIso } from '../services/plans.js'
+import { depositFor } from '../services/moneyRules.js'
 
 export const CANCELLATION_POLICIES = ['flexible', 'moderate', 'strict']
 
@@ -72,7 +73,9 @@ export function toListing(row) {
         pricePerWeek: row.price_per_week || null,
         pricePerMonth: row.price_per_month || null,
         cancellationPolicy: row.cancellation_policy || 'moderate',
+        deposit: depositFor(row),   // what a renter's card could be charged if a damage claim is approved
         boosted: !!row.boosted_until && row.boosted_until > nowIso(),
+        boostedUntil: row.boosted_until && row.boosted_until > nowIso() ? row.boosted_until : null,
         ownerPro: isProUser({ pro_status: row.u_pro_status, pro_period_end: row.u_pro_period_end }),
         hasLocation: row.lat != null,
         rating: row.rating || 0,

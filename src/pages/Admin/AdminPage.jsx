@@ -6,7 +6,7 @@ import api from '../../api'
 const currency = (n) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(n || 0)
 const date = (s) => (s ? new Date(s.includes('T') ? s : `${s.replace(' ', 'T')}Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '')
 
-const TABS = [['overview', 'Overview'], ['claims', 'Claims'], ['users', 'Users'], ['listings', 'Listings'], ['bookings', 'Bookings'], ['waitlist', 'Waitlist'], ['audit', 'Activity log']]
+const TABS = [['overview', 'Overview'], ['claims', 'Claims'], ['users', 'Users'], ['listings', 'Listings'], ['bookings', 'Bookings'], ['waitlist', 'Waitlist'], ['audit', 'Activity log'], ['system', 'Backups & errors']]
 
 function useLoad(fn, deps) {
     const [data, setData] = useState(null)
@@ -247,6 +247,7 @@ function Users() {
                                             {u.role === 'admin' && <Badge tone="blue">admin</Badge>}
                                             <p className="text-xs text-rl-gray">{u.email}{u.phone ? ` · ${u.phone}` : ''}</p>
                                             {u.suspended === 1 && <p className="text-xs text-red-600">Suspended{u.suspended_reason ? `: ${u.suspended_reason}` : ''}</p>}
+                                            {u.invoice_terms_days && <p className="text-xs text-rl-blue-600">Invoice billing: {u.company_name}, net {u.invoice_terms_days}</p>}
                                         </td>
                                         <td className="pr-3 py-3 space-x-1">
                                             <Badge tone={u.is_verified === 1 ? 'green' : u.id_status === 'pending' ? 'amber' : u.id_status === 'failed' ? 'red' : 'gray'}>
@@ -258,6 +259,14 @@ function Users() {
                                         <td className="pr-3 py-3 text-xs text-rl-gray">{u.listings} listings · {u.rentals} rentals{u.claims_against ? ` · ${u.claims_against} claims against` : ''}</td>
                                         <td className="pr-3 py-3 text-xs text-rl-gray">{date(u.created_at)}</td>
                                         <td className="py-3 text-right whitespace-nowrap space-x-2">
+                                            {u.invoice_terms_days
+                                                ? <button onClick={() => act(`/users/${u.id}/billing`, { invoiceTermsDays: null, companyName: u.company_name }, `Turn off invoice billing for ${u.company_name}? Future bookings will need a card.`)} className="text-xs font-semibold text-rl-gray">Stop invoicing</button>
+                                                : <button onClick={() => {
+                                                    const company = window.prompt(`Company name to bill for ${u.first_name}:`)
+                                                    if (!company) return
+                                                    const terms = window.prompt('Days to pay each invoice (7, 15, 30, 45 or 60):', '30')
+                                                    if (terms) act(`/users/${u.id}/billing`, { invoiceTermsDays: terms, companyName: company })
+                                                }} className="text-xs font-semibold text-rl-blue-600">Allow invoicing</button>}
                                             {u.is_verified !== 1
                                                 ? <button onClick={() => act(`/users/${u.id}/verification`, { action: 'approve' }, `Mark ${u.first_name}'s ID as verified? Only do this after checking their ID yourself.`)} className="text-xs font-semibold text-emerald-700">Approve ID</button>
                                                 : <button onClick={() => act(`/users/${u.id}/verification`, { action: 'reset' }, `Remove ${u.first_name}'s ID verification? They'll need to verify again.`)} className="text-xs font-semibold text-rl-gray">Reset ID</button>}
@@ -385,6 +394,89 @@ function Audit() {
     )
 }
 
+const fileSize = (b) => (b > 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`)
+const when = (s) => (s ? new Date(s.includes('T') ? s : `${s.replace(' ', 'T')}Z`).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '')
+
+function System() {
+    const backups = useLoad(() => api.admin('/backups'), [])
+    const errors = useLoad(() => api.admin('/errors'), [])
+    const [busy, setBusy] = useState('')
+    const [err, setErr] = useState('')
+    const [openId, setOpenId] = useState(null)
+
+    const run = async (key, fn) => {
+        setBusy(key); setErr('')
+        try { await fn() } catch (e) { setErr(e.message) }
+        setBusy('')
+    }
+
+    return (
+        <div className="space-y-8">
+            <Err msg={err} />
+            <section>
+                <div className="flex items-center justify-between gap-3 mb-2">
+                    <div>
+                        <h2 className="font-bold text-rl-dark">Database backups</h2>
+                        <p className="text-xs text-rl-gray">A copy is made automatically every day; the newest 14 are kept{backups.data?.dir ? ` in ${backups.data.dir}` : ''}.</p>
+                    </div>
+                    <button disabled={!!busy} onClick={() => run('backup', async () => { await api.admin('/backups', { method: 'POST' }); backups.reload() })} className="btn-primary text-xs py-1.5 px-3 shrink-0 disabled:opacity-60">
+                        {busy === 'backup' ? 'Backing up…' : 'Back up now'}
+                    </button>
+                </div>
+                <Err msg={backups.error} />
+                {!backups.data ? <Spinner /> : backups.data.backups.length === 0 ? <p className="text-sm text-rl-gray py-4">No backups yet.</p> : (
+                    <ul className="divide-y divide-rl-gray-3 border border-rl-gray-3 rounded-xl text-sm">
+                        {backups.data.backups.map(b => (
+                            <li key={b.name} className="flex items-center gap-3 px-3 py-2">
+                                <span className="flex-1 truncate font-mono text-xs">{b.name}</span>
+                                <span className="text-xs text-rl-gray">{fileSize(b.bytes)} · {when(b.createdAt)}</span>
+                                <button disabled={!!busy} onClick={() => run(b.name, () => api.downloadFile(`/admin/backups/${encodeURIComponent(b.name)}`, b.name))} className="text-xs font-semibold text-rl-blue-600 disabled:opacity-60">
+                                    {busy === b.name ? 'Downloading…' : 'Download'}
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                )}
+            </section>
+
+            <section>
+                <div className="flex items-center justify-between gap-3 mb-2">
+                    <div>
+                        <h2 className="font-bold text-rl-dark">Errors</h2>
+                        <p className="text-xs text-rl-gray">Server and browser errors, grouped. Admins get an email when a new one appears.</p>
+                    </div>
+                    {errors.data?.errors.length > 0 && (
+                        <button disabled={!!busy} onClick={() => window.confirm('Clear the whole error list?') && run('clear', async () => { await api.admin('/errors', { method: 'DELETE' }); errors.reload() })} className="btn-outline text-xs py-1.5 px-3 shrink-0 disabled:opacity-60">
+                            Clear list
+                        </button>
+                    )}
+                </div>
+                <Err msg={errors.error} />
+                {!errors.data ? <Spinner /> : errors.data.errors.length === 0 ? <p className="text-sm text-emerald-700 py-4">No errors logged. ✓</p> : (
+                    <ul className="divide-y divide-rl-gray-3 border border-rl-gray-3 rounded-xl text-sm">
+                        {errors.data.errors.map(e => (
+                            <li key={e.id} className="px-3 py-2">
+                                <button onClick={() => setOpenId(openId === e.id ? null : e.id)} className="w-full text-left flex items-start gap-3">
+                                    <Badge tone={e.source === 'client' ? 'amber' : 'red'}>{e.source}</Badge>
+                                    <span className="flex-1 min-w-0 break-words">{e.message}</span>
+                                    <span className="text-xs text-rl-gray whitespace-nowrap">{e.count}× · {when(e.last_seen)}</span>
+                                </button>
+                                {openId === e.id && (
+                                    <div className="mt-2 text-xs text-rl-gray space-y-1">
+                                        {e.path && <p>Page/route: <span className="font-mono">{e.path}</span></p>}
+                                        <p>First seen {when(e.first_seen)}</p>
+                                        {e.stack && <pre className="bg-rl-gray-4 rounded-lg p-2 overflow-x-auto whitespace-pre-wrap">{e.stack}</pre>}
+                                    </div>
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                )}
+            </section>
+        </div>
+    )
+}
+
 export default function AdminPage() {
     const { user, loading } = useAuth()
     const [params, setParams] = useSearchParams()
@@ -413,6 +505,7 @@ export default function AdminPage() {
                     {tab === 'bookings' && <Bookings />}
                     {tab === 'waitlist' && <Waitlist />}
                     {tab === 'audit' && <Audit />}
+                {tab === 'system' && <System />}
                 </div>
             </div>
         </div>

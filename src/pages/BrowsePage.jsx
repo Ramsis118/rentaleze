@@ -50,7 +50,17 @@ export default function BrowsePage() {
     shipping: false,
     verified: false,
     sort: 'relevance',
+    near: searchParams.get('near') || (() => { try { return localStorage.getItem('rz_zip') || '' } catch { return '' } })(),
+    radius: 25,
   })
+  const [zipInput, setZipInput] = useState(filters.near)
+  const [nearInfo, setNearInfo] = useState(null)
+  const applyZip = (zip) => {
+    const z = zip.trim()
+    if (z && !/^\d{5}$/.test(z)) return
+    try { if (z) localStorage.setItem('rz_zip', z); else localStorage.removeItem('rz_zip') } catch { /* private mode */ }
+    setFilters(f => ({ ...f, near: z }))
+  }
   const [viewMode, setViewMode] = useState('grid') // 'grid' | 'list'
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState(searchParams.get('q') || '')
@@ -79,13 +89,14 @@ export default function BrowsePage() {
     if (filters.instantBook) params.instantBook = 'true'
     if (filters.shipping) params.shipping = 'true'
     if (filters.verified) params.verified = 'true'
+    if (filters.near) { params.near = filters.near; params.radius = filters.radius }
 
     setLoading(true)
     setLoadError('')
     // Short delay so dragging the price slider doesn't fire a request per pixel
     const timer = setTimeout(() => {
       api.getListings(params)
-        .then(data => { if (!cancelled) { setResults(data.listings); setTotal(data.total) } })
+        .then(data => { if (!cancelled) { setResults(data.listings); setTotal(data.total); setNearInfo(data.near || null) } })
         .catch(err => { if (!cancelled) { setResults([]); setTotal(0); setLoadError(err.message) } })
         .finally(() => { if (!cancelled) setLoading(false) })
     }, 200)
@@ -101,9 +112,11 @@ export default function BrowsePage() {
   if (filters.instantBook) activeChips.push({ label: 'Instant Book', key: 'instantBook', reset: false })
   if (filters.shipping) activeChips.push({ label: 'Ships to me', key: 'shipping', reset: false })
   if (filters.verified) activeChips.push({ label: 'Verified', key: 'verified', reset: false })
+  if (filters.near) activeChips.push({ label: `Within ${filters.radius} mi of ${nearInfo ? `${nearInfo.city}, ${nearInfo.state}` : filters.near}`, key: 'near', reset: '' })
 
   const removeChip = (chip) => {
     if (chip.key === 'price') setFilters(f => ({ ...f, minPrice: 0, maxPrice: 200 }))
+    else if (chip.key === 'near') { setZipInput(''); applyZip('') }
     else setFilters(f => ({ ...f, [chip.key]: chip.reset ?? false }))
   }
 
@@ -145,6 +158,16 @@ export default function BrowsePage() {
               </button>
             ))}
           </div>
+
+          {/* Near a ZIP */}
+          <form onSubmit={e => { e.preventDefault(); applyZip(zipInput) }} className="flex items-center gap-1.5 shrink-0">
+            <input className="input-field py-2 text-sm w-24" inputMode="numeric" maxLength={5} placeholder="ZIP" aria-label="Your ZIP code"
+              value={zipInput} onChange={e => { setZipInput(e.target.value); if (/^\d{5}$/.test(e.target.value)) applyZip(e.target.value) }} />
+            <select className="input-field py-2 text-sm w-24" value={filters.radius} aria-label="Distance"
+              onChange={e => setFilters(f => ({ ...f, radius: Number(e.target.value) }))}>
+              {[5, 10, 25, 50, 100].map(m => <option key={m} value={m}>{m} mi</option>)}
+            </select>
+          </form>
 
           {/* Desktop sort + view toggle */}
           <div className="hidden lg:flex items-center gap-3 shrink-0">

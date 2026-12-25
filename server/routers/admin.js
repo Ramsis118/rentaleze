@@ -102,7 +102,7 @@ router.get('/users', (req, res) => {
 
     const rows = db.prepare(`
         SELECT u.id, u.email, u.first_name, u.last_name, u.phone, u.role, u.is_verified, u.phone_verified, u.id_status,
-               u.id_last_error, u.suspended, u.suspended_reason, u.created_at,
+               u.id_last_error, u.suspended, u.suspended_reason, u.created_at, u.invoice_terms_days, u.company_name,
                (SELECT COUNT(*) FROM listings l WHERE l.owner_id = u.id AND l.status != 'deleted') AS listings,
                (SELECT COUNT(*) FROM bookings b WHERE b.user_id = u.id) AS rentals,
                (SELECT COUNT(*) FROM claims c WHERE c.against_user = u.id) AS claims_against

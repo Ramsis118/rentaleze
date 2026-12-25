@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import api from '../../api'
+
+const when = (iso) => (iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '')
 
 const STATUS_STYLES = {
     active: { label: 'Live', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
@@ -28,6 +30,35 @@ export default function MyListingsPage() {
     }
 
     useEffect(() => { load() }, [])
+
+    // Boost: $5/week at the top of search. Back from Stripe → confirm the payment, then reload.
+    const [searchParams, setSearchParams] = useSearchParams()
+    const [notice, setNotice] = useState('')
+    const [boostFor, setBoostFor] = useState(null)
+    const [weeks, setWeeks] = useState(1)
+    useEffect(() => {
+        const result = searchParams.get('boost')
+        if (!result) return
+        const id = searchParams.get('boost_id')
+        setSearchParams({}, { replace: true })
+        if (result === 'success' && id) {
+            api.request(`/payments/boost/${id}/sync`, { method: 'POST' })
+                .then(r => { setNotice(r.status === 'active' ? `Boost is on until ${when(r.endsAt)}. Your listing now shows first in search.` : 'Payment received. Your Boost starts in a moment.'); load() })
+                .catch(err => setError(err.message))
+        } else if (result === 'cancelled') setNotice('Boost cancelled. You were not charged.')
+    }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+    const startBoost = async (listing) => {
+        setBusyId(listing.id)
+        setError('')
+        try {
+            const { url } = await api.request('/payments/boost', { method: 'POST', body: JSON.stringify({ listingId: listing.id, weeks }) })
+            window.location.assign(url)
+        } catch (err) {
+            setError(err.message)
+            setBusyId(null)
+        }
+    }
 
     const setStatus = async (listing, status) => {
         setBusyId(listing.id)
@@ -77,6 +108,9 @@ export default function MyListingsPage() {
             {error && (
                 <div className="mb-4 bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl px-4 py-3">{error}</div>
             )}
+            {notice && (
+                <div className="mb-4 bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm rounded-xl px-4 py-3">{notice}</div>
+            )}
 
             {listings.length === 0 ? (
                 <div className="text-center py-12 bg-rl-gray-4 rounded-xl border border-dashed border-rl-gray-3">
@@ -112,8 +146,21 @@ export default function MyListingsPage() {
                                     {l.moderationNote && (
                                         <p className="text-xs text-red-700 mt-1">Rentaleze Support: {l.moderationNote}</p>
                                     )}
+                                    {l.boostedUntil && (
+                                        <p className="text-xs font-semibold text-amber-700 mt-1">★ Featured at the top of search until {when(l.boostedUntil)}</p>
+                                    )}
 
-                                    {confirmDeleteId === l.id ? (
+                                    {boostFor === l.id ? (
+                                        <div className="flex flex-wrap items-center gap-2 mt-3 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                                            <span className="text-sm text-rl-dark">{l.boostedUntil ? 'Add' : 'Show this first in search for'}</span>
+                                            <select value={weeks} onChange={e => setWeeks(Number(e.target.value))} className="input-field py-1 text-sm w-28">
+                                                {[1, 2, 3, 4].map(w => <option key={w} value={w}>{w} week{w > 1 ? 's' : ''}</option>)}
+                                            </select>
+                                            <span className="text-sm font-bold text-rl-dark">${5 * weeks}</span>
+                                            <button disabled={busy} onClick={() => startBoost(l)} className="btn-primary text-xs py-1.5 px-3 disabled:opacity-60">{busy ? 'Opening…' : 'Pay & boost'}</button>
+                                            <button onClick={() => setBoostFor(null)} className="text-xs font-medium text-rl-gray hover:text-rl-dark px-2">Cancel</button>
+                                        </div>
+                                    ) : confirmDeleteId === l.id ? (
                                         <div className="flex flex-wrap items-center gap-2 mt-3">
                                             <span className="text-sm text-red-700">Delete this listing?</span>
                                             <button disabled={busy} onClick={() => remove(l)} className="text-sm font-semibold text-white bg-red-500 hover:bg-red-600 rounded-lg px-3 py-1.5 disabled:opacity-60">
@@ -129,6 +176,11 @@ export default function MyListingsPage() {
                                         <div className="flex flex-wrap items-center gap-2 mt-3">
                                             <Link to={`/listing/${l.id}`} className="btn-outline text-xs py-1.5 px-3">View</Link>
                                             <Link to={`/dashboard/listings/${l.id}/edit`} className="btn-outline text-xs py-1.5 px-3">Edit</Link>
+                                            {l.status === 'active' && (
+                                                <button onClick={() => { setWeeks(1); setBoostFor(l.id) }} className="text-xs font-semibold text-amber-800 bg-amber-100 hover:bg-amber-200 rounded-lg py-1.5 px-3">
+                                                    {l.boostedUntil ? 'Extend Boost' : 'Boost $5/wk'}
+                                                </button>
+                                            )}
                                             {l.status === 'active' ? (
                                                 <button disabled={busy} onClick={() => setStatus(l, 'paused')} className="btn-outline text-xs py-1.5 px-3 disabled:opacity-60">Pause</button>
                                             ) : (
