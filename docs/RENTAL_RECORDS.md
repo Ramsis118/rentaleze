@@ -1,4 +1,4 @@
-﻿# Rental records
+# Rental records
 
 Every rental has one record that ties everything together:
 
@@ -30,6 +30,19 @@ Every rental has one record that ties everything together:
 - Renters and owners can read and reply to the chat from the rental record or the Messages page. Both places tell them Rentaleze Support can read the chat.
 - Fixed in this change: replies on the Messages page used to fail ("Failed to send message"), because the page sent the conversation ID where the item ID belonged. Replies now go through `POST /api/messages/:conversationId`.
 
+## Automatic updates in the chat
+
+Rentaleze posts these into the renter ↔ owner chat on its own (shown as a grey "Rentaleze update"), once each per rental:
+
+| Update | When | Example |
+|---|---|---|
+| Rental placed | Booking made (after the card is held, when payments are on) | Rental placed: RZB-100001 · Pressure washer · Jan 3 – Jan 6 (3 days), shipping to Decatur, GA. Waiting for Olivia to accept. |
+| Shipped | Carrier first scans the send label (or "Delivered" if the first scan is delivery) | Shipped: the Pressure washer is on its way to Ray (USPS 9400…). Track it: … |
+| Send it back | Day before the end date (with the reminders that run every 15 min) | Time to send it back: Ray, please put the Pressure washer in the mail by Jan 6 using the prepaid return label (USPS 9400…). |
+| Returned | Return label delivered, or the owner marks it returned | Returned: the Pressure washer was delivered back to Olivia (USPS 9400…). Thanks, both! |
+
+Pickup rentals get "placed", "due back tomorrow" and "returned". If no chat exists yet, the first update starts it. The sender is a built-in "Rentaleze" account (`rentaleze-system`) that can't sign in, gets no notifications and is hidden from admin and help desk lists. Tracking-based updates need the ShipStation key and webhook, which are already registered.
+
 ## Finding a record
 
 The help desk search box and `GET /api/helpdesk/records/:ref` accept a booking # (RZB-â€¦), item # (RZI-â€¦), booking ID, tracking number, serial number, insurance policy # or insurance claim #.
@@ -45,5 +58,5 @@ Policies are entered by staff from the insurer's paperwork. There's no insurer c
 ## Test
 
 ```
-node server/scripts/smoke-records.js   # 71 checks
+node server/scripts/smoke-records.js   # 88 checks
 ```

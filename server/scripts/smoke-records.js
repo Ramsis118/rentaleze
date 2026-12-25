@@ -167,14 +167,15 @@ async function main() {
     r = await call('POST', '/messages', { token: renter.token, body: { listingId: listing.id, recipientId: stranger.user.id, text: 'hey' } })
     check('chats about an item must include its owner', r.status === 400)
     r = await call('GET', `/bookings/${booking.id}/record`, { token: renter.token })
-    check('chat is on the renter’s record', r.data.chat?.conversationId === convoId && r.data.chat.total === 2 && r.data.chat.messages[0].from === 'renter' && r.data.chat.messages[1].from === 'owner',
+    const people = (c) => c.messages.filter(m => m.from !== 'system')
+    check('chat is on the renter’s record', r.data.chat?.conversationId === convoId && r.data.chat.total === 3 && people(r.data.chat)[0].from === 'renter' && people(r.data.chat)[1].from === 'owner',
         JSON.stringify(r.data.chat))
     r = await call('GET', `/helpdesk/records/${booking.bookingNumber}`, { token: agent.token })
-    check('support sees the full chat log', r.data.chat.total === 2 && r.data.chat.messages[1].text === 'Yes, 25 ft hose and two nozzles.')
+    check('support sees the full chat log', r.data.chat.total === 3 && people(r.data.chat)[1].text === 'Yes, 25 ft hose and two nozzles.')
     const readBefore = db.prepare('SELECT COUNT(*) n FROM messages WHERE conversation_id = ? AND is_read = 1').get(convoId).n
 
     r = await call('POST', `/helpdesk/bookings/${booking.id}/messages`, { token: agent.token, body: { text: 'Hi both, Aaron from Rentaleze here. The washer ships tomorrow.' } })
-    check('support writes into the chat', r.status === 201 && r.data.chat.total === 3 && r.data.chat.messages[2].from === 'support', JSON.stringify(r.data.chat || r.data).slice(0, 300))
+    check('support writes into the chat', r.status === 201 && r.data.chat.total === 4 && r.data.chat.messages.at(-1).from === 'support', JSON.stringify(r.data.chat || r.data).slice(0, 300))
     check('support reading the chat doesn’t mark it read for them', db.prepare('SELECT COUNT(*) n FROM messages WHERE conversation_id = ? AND is_read = 1').get(convoId).n === readBefore)
     r = await call('POST', `/helpdesk/bookings/${booking.id}/messages`, { token: renter.token, body: { text: 'pretending to be support' } })
     check('customers cannot post as support', r.status === 403)
@@ -195,7 +196,8 @@ async function main() {
     check('second (pickup) booking created', r.status === 201, JSON.stringify(r.data))
     const b2 = r.data
     r = await call('POST', `/helpdesk/bookings/${b2.id}/messages`, { token: agent.token, body: { text: 'Starting a thread so you two can plan pickup.' } })
-    check('support can start a chat that didn’t exist yet', r.status === 201 && !!r.data.chat.conversationId && r.data.chat.total === 1)
+    check('support writes into the pickup rental’s chat', r.status === 201 && !!r.data.chat.conversationId && r.data.chat.messages.at(-1).from === 'support')
+    check('pickup rental’s placed update says local pickup', /^Rental placed: RZB-\d+ · Ladder .*local pickup\. Waiting for Olivia to accept\.$/.test(r.data.chat.messages[0].text), r.data.chat.messages[0]?.text)
     r = await call('GET', '/messages', { token: renter.token })
     check('new chat appears in the renter’s inbox', r.data.some(c => c.listing_id === ladder.id && c.has_support))
     r = await call('POST', `/messages/${r.data.find(c => c.listing_id === ladder.id).id}`, { token: renter.token, body: { text: 'Thanks! Saturday works.' } })
@@ -206,6 +208,58 @@ async function main() {
         r = await call('GET', `/helpdesk/search?q=${encodeURIComponent(q)}`, { token: agent.token })
         check(`search by ${label}`, r.status === 200 && r.data.bookings[0]?.id === booking.id && r.data.bookings[0]?.bookingNumber === booking.bookingNumber, JSON.stringify(r.data.bookings?.map(b => b.bookingNumber)))
     }
+
+    console.log('Automatic rental updates in the chat')
+    const updates = (bookingId) => db.prepare(`SELECT m.text FROM messages m JOIN conversations c ON c.id = m.conversation_id
+        JOIN bookings b ON b.listing_id = c.listing_id AND b.id = ?
+        WHERE m.sender_role = 'system' ORDER BY m.created_at, m.rowid`).all(bookingId).map(m => m.text)
+    let u = updates(booking.id)
+    check('"placed" update was posted when the rental was booked', /^Rental placed: RZB-\d+ · Pressure washer · .* shipping to Decatur, GA\. Waiting for Olivia to accept\.$/.test(u[0] || ''), u[0])
+    r = await call('GET', `/messages/${convoId}`, { token: owner.token })
+    check('it shows as "Rentaleze" in the Messages page', r.data.messages[0].sender_role === 'system' && r.data.messages[0].sender_name === 'Rentaleze' && !r.data.messages[0].sender_avatar)
+    const hook = (tn, code) => call('POST', '/shipping/webhook?token=hook-1234', { body: { resource_type: 'API_TRACK', data: { tracking_number: tn, status_code: code } } })
+    await hook(tracking, 'AC')
+    await hook(tracking, 'IT')
+    u = updates(booking.id)
+    check('"shipped" update when the carrier scans the send label', u.filter(t => /^Shipped: the Pressure washer is on its way to Ray/.test(t)).length === 1 && u.some(t => t.includes(tracking)), JSON.stringify(u))
+    await hook(tracking, 'DE')
+    u = updates(booking.id)
+    check('delivery doesn’t post a second shipped update', u.filter(t => /^(Shipped|Delivered):/.test(t)).length === 1)
+    check('rental is now in progress', db.prepare('SELECT status FROM bookings WHERE id = ?').get(booking.id).status === 'active')
+
+    // "Time to send it back" goes out with the due-tomorrow reminders (scheduler job)
+    db.prepare('UPDATE bookings SET end_date = ? WHERE id = ?').run(isoDay(1), booking.id)
+    process.env.DB_PATH = DB_PATH; process.env.LOG_EMAILS = 'false'; process.env.RESEND_API_KEY = ''; process.env.TWILIO_ACCOUNT_SID = ''
+    const { runScheduledJobs } = await import('../services/notify.js')
+    const counts = runScheduledJobs()
+    u = updates(booking.id)
+    const returnTracking = db.prepare(`SELECT tracking_number FROM shipments WHERE booking_id = ? AND direction = 'return'`).get(booking.id).tracking_number
+    check('"send it back" update the day before it’s due, with the return label', counts.chat_mail_back === 1 && u.some(t => /^Time to send it back: Ray, please put the Pressure washer in the mail by .* prepaid return label/.test(t) && t.includes(returnTracking)), JSON.stringify(u))
+    runScheduledJobs()
+    check('reminder isn’t repeated on the next run', updates(booking.id).filter(t => t.startsWith('Time to send it back')).length === 1)
+
+    await hook(returnTracking, 'IT')
+    await hook(returnTracking, 'DE')
+    u = updates(booking.id)
+    check('"returned" update when the return label is delivered', u.filter(t => /^Returned: the Pressure washer was delivered back to Olivia/.test(t)).length === 1 && u.some(t => t.includes(returnTracking)), JSON.stringify(u))
+    r = await call('PUT', `/bookings/${booking.id}/return`, { token: owner.token })
+    check('owner marks it returned', r.status === 200 && r.data.status === 'completed', JSON.stringify(r.data))
+    u = updates(booking.id)
+    check('no second "returned" update', u.filter(t => t.startsWith('Returned:')).length === 1)
+    check('all four updates, in order', ['Rental placed', 'Shipped', 'Time to send it back', 'Returned'].every((p, i) => u[i]?.startsWith(p)), JSON.stringify(u))
+    r = await call('GET', `/bookings/${booking.id}/record`, { token: renter.token })
+    check('updates appear on the rental record chat', r.data.chat.messages.filter(m => m.from === 'system').length === 4 && r.data.chat.messages.find(m => m.from === 'system').name === 'Rentaleze update')
+
+    r = await call('PUT', `/bookings/${b2.id}/accept`, { token: owner.token })
+    r = await call('PUT', `/bookings/${b2.id}/pickup`, { token: owner.token })
+    r = await call('PUT', `/bookings/${b2.id}/return`, { token: owner.token })
+    check('pickup rental: "returned" when the owner marks it back', updates(b2.id).some(t => /^Returned: Olivia confirmed the Ladder is back/.test(t)), JSON.stringify(updates(b2.id)))
+
+    r = await call('POST', '/auth/login', { body: { email: 'system@rentaleze.invalid', password: 'anything' } })
+    check('the "Rentaleze" sender account cannot sign in', r.status >= 400 && r.status < 500, String(r.status))
+    r = await call('GET', '/helpdesk/search?q=Rentaleze', { token: agent.token })
+    check('it doesn’t show up as a customer', !r.data.users.some(x => x.id === 'rentaleze-system'))
+    check('nobody was notified about the system account', db.prepare(`SELECT COUNT(*) n FROM notifications WHERE user_id = 'rentaleze-system'`).get().n === 0)
 
     console.log('Spreadsheet export')
     r = await call('GET', '/helpdesk/records.csv', { token: agent.token })

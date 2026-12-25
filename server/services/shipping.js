@@ -244,6 +244,8 @@ export function applyTrackingUpdate({ trackingNumber, statusCode, description })
     for (const s of rows) {
         db.prepare(`UPDATE shipments SET tracking_status = ?, tracking_description = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
             .run(statusCode || s.tracking_status, String(description || TRACK_LABELS[statusCode] || '').slice(0, 200), s.id)
+        // Carrier has it → "Shipped" update in the chat
+        if (s.direction === 'outbound' && ['AC', 'IT'].includes(statusCode)) shippingEvent(s.booking_id, 'outbound_shipped')
         // Item reached the renter → rental is in progress
         if (s.direction === 'outbound' && statusCode === 'DE') {
             db.prepare(`UPDATE bookings SET status = 'active', picked_up_at = COALESCE(picked_up_at, CURRENT_TIMESTAMP),

@@ -151,7 +151,26 @@ function upgradeRecordTables() {
         CREATE INDEX IF NOT EXISTS idx_insurance_policy_number ON insurance_policies(policy_number);
         CREATE INDEX IF NOT EXISTS idx_insurance_claim_number ON insurance_policies(claim_number);
         CREATE INDEX IF NOT EXISTS idx_listings_serial ON listings(serial_number);
+
+        -- Automatic rental updates already posted in the chat (one of each per rental)
+        CREATE TABLE IF NOT EXISTS booking_chat_updates (
+            booking_id TEXT NOT NULL,
+            kind TEXT NOT NULL,               -- placed | shipped | mail_back | returned
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (booking_id, kind)
+        );
     `)
+    // The "Rentaleze" sender for automatic chat updates. It can't sign in: random password,
+    // suspended, and marked like demo accounts so it never gets notifications or shows in searches.
+    if (!db.prepare(`SELECT 1 FROM users WHERE id = 'rentaleze-system'`).get()) {
+        db.prepare(`INSERT INTO users (id, email, password_hash, first_name, last_name, role) VALUES ('rentaleze-system', 'system@rentaleze.invalid', ?, 'Rentaleze', '', 'system')`)
+            .run(bcrypt.hashSync(randomUUID() + randomUUID(), 10))
+    }
+    for (const col of ['is_demo', 'suspended']) {
+        if (db.prepare('PRAGMA table_info(users)').all().some(c => c.name === col)) {
+            db.prepare(`UPDATE users SET ${col} = 1 WHERE id = 'rentaleze-system'`).run()
+        }
+    }
 }
 
 // Tables for check-in photos, damage claims and the admin audit log

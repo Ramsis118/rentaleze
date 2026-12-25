@@ -163,6 +163,16 @@ export default function MessagesPage() {
                                 <div className="text-center text-sm text-rl-gray py-8">No messages in this conversation.</div>
                             ) : (
                                 messages.map(msg => {
+                                    if (msg.sender_role === 'system') {
+                                        return (
+                                            <div key={msg.id} className="flex justify-center">
+                                                <div className="max-w-[85%] rounded-xl px-4 py-2 bg-rl-gray-4 border border-rl-gray-3 text-center">
+                                                    <p className="text-[10px] font-bold uppercase tracking-wide text-rl-gray">Rentaleze update · {formatDate(msg.created_at)} {formatTime(msg.created_at)}</p>
+                                                    <p className="text-sm text-rl-dark-3 whitespace-pre-line break-words">{msg.text}</p>
+                                                </div>
+                                            </div>
+                                        )
+                                    }
                                     if (msg.sender_role === 'support') {
                                         return (
                                             <div key={msg.id} className="flex justify-center">

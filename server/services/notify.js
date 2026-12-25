@@ -5,6 +5,7 @@ import { v4 as uuidv4 } from 'uuid'
 import db from '../db/database.js'
 import { sendEmail, renderEmail, appUrl, maskEmail } from './email.js'
 import { sendSms, maskPhone } from './sms.js'
+import { postRentalUpdate } from './chatUpdates.js'
 
 const day = (s) => (s ? new Date(`${s}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : '')
 const link = (path) => `${appUrl()}${path}`
@@ -416,6 +417,7 @@ export function bookingEvent(bookingId, event, { actorId, reason, bySupport = fa
             case 'created':
                 safeNotify(owner, b.status === 'accepted' ? 'booking_instant' : 'booking_requested', b)
                 if (b.status === 'accepted') safeNotify(renter, 'booking_accepted', b)
+                postRentalUpdate(b.id, 'placed')
                 break
             case 'accept': safeNotify(renter, 'booking_accepted', b); break
             case 'decline': safeNotify(renter, 'booking_declined', b); break
@@ -429,6 +431,7 @@ export function bookingEvent(bookingId, event, { actorId, reason, bySupport = fa
             case 'return':
                 safeNotify(renter, 'booking_completed', b, { args: { otherName: b.ownerName } })
                 safeNotify(owner, 'booking_completed', b, { args: { otherName: b.renterName } })
+                postRentalUpdate(b.id, 'returned')
                 break
             default: break
         }
@@ -445,12 +448,17 @@ export function shippingEvent(bookingId, event, { error, key } = {}) {
         switch (event) {
             case 'labels_ready': safeNotify(b.owner_id, 'labels_ready', b, { dedupeKey: `labels_ready:${b.id}` }); break
             case 'label_failed': safeNotify(b.owner_id, 'label_failed', b, { args: { error }, dedupeKey: `label_failed:${b.id}:${key || error}` }); break
+            case 'outbound_shipped': postRentalUpdate(b.id, 'shipped'); break
             case 'outbound_delivered':
                 safeNotify(b.user_id, 'item_delivered', b, { dedupeKey: `delivered:${b.id}` })
                 safeNotify(b.owner_id, 'owner_item_delivered', b, { dedupeKey: `delivered:${b.id}` })
+                postRentalUpdate(b.id, 'shipped', { delivered: true })   // only if no "shipped" scan came first
                 break
             case 'return_in_transit': safeNotify(b.owner_id, 'return_shipped', b, { dedupeKey: `return_shipped:${b.id}` }); break
-            case 'return_delivered': safeNotify(b.owner_id, 'return_delivered', b, { dedupeKey: `return_delivered:${b.id}` }); break
+            case 'return_delivered':
+                safeNotify(b.owner_id, 'return_delivered', b, { dedupeKey: `return_delivered:${b.id}` })
+                postRentalUpdate(b.id, 'returned', { viaTracking: true })
+                break
             default: break
         }
     } catch (err) {
@@ -480,6 +488,7 @@ export function runScheduledJobs() {
     // Due back tomorrow → renter
     for (const b of rows(`SELECT id FROM bookings WHERE status = 'active' AND end_date = ?`, isoDay(1))) {
         send(b.user_id, 'return_due', b, `return_due:${b.id}`)
+        if (postRentalUpdate(b.id, 'mail_back')) counts.chat_mail_back = (counts.chat_mail_back || 0) + 1
     }
     // Overdue (a day past the end date, not returned) → renter and owner, once
     for (const b of rows(`SELECT id FROM bookings WHERE status = 'active' AND end_date < ?`, isoDay(0))) {

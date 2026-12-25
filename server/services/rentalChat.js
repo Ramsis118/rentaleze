@@ -31,11 +31,12 @@ export function chatForBooking(bookingId, { limit = 500 } = {}) {
         conversationId: convo.id,
         total,
         messages: rows.map(m => {
-            const from = m.sender_role === 'support' ? 'support' : m.sender_id === b.renter_id ? 'renter' : m.sender_id === b.owner_id ? 'owner' : 'other'
-            return {
-                id: m.id, from, text: m.text, at: m.created_at,
-                name: from === 'support' ? `Rentaleze Support${m.first_name ? ` (${m.first_name})` : ''}` : `${m.first_name || ''}${m.last_name ? ` ${m.last_name[0]}.` : ''}`.trim()
-            }
+            const from = m.sender_role === 'support' ? 'support' : m.sender_role === 'system' ? 'system'
+                : m.sender_id === b.renter_id ? 'renter' : m.sender_id === b.owner_id ? 'owner' : 'other'
+            const name = from === 'support' ? `Rentaleze Support${m.first_name ? ` (${m.first_name})` : ''}`
+                : from === 'system' ? 'Rentaleze update'
+                : `${m.first_name || ''}${m.last_name ? ` ${m.last_name[0]}.` : ''}`.trim()
+            return { id: m.id, from, text: m.text, at: m.created_at, name }
         })
     }
 }

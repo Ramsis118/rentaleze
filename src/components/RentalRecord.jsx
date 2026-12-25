@@ -64,6 +64,7 @@ function Chat({ record: r, onSend }) {
     }
     const style = (m) => {
         if (m.from === 'support') return { box: 'bg-amber-50 border border-amber-200 mx-auto', align: 'justify-center' }
+        if (m.from === 'system') return { box: 'bg-rl-gray-4 border border-rl-gray-3 mx-auto text-center', align: 'justify-center' }
         const mine = m.from === r.view
         if (staff) return m.from === 'owner' ? { box: 'bg-rl-blue-50', align: 'justify-end' } : { box: 'bg-white border border-rl-gray-3', align: 'justify-start' }
         return mine ? { box: 'bg-rl-blue text-white', align: 'justify-end' } : { box: 'bg-white border border-rl-gray-3', align: 'justify-start' }
@@ -82,7 +83,7 @@ function Chat({ record: r, onSend }) {
                                 <div key={m.id} className={`flex ${s.align}`}>
                                     <div className={`max-w-[80%] rounded-xl px-3 py-2 ${s.box}`}>
                                         <p className={`text-[11px] font-semibold ${mine ? 'text-white/80' : m.from === 'support' ? 'text-amber-800' : 'text-rl-gray'}`}>
-                                            {mine ? 'You' : m.name}{staff && m.from !== 'support' ? ` · ${m.from}` : ''} · {when(m.at)}
+                                            {mine ? 'You' : m.name}{staff && !['support', 'system'].includes(m.from) ? ` · ${m.from}` : ''} · {when(m.at)}
                                         </p>
                                         <p className="text-sm whitespace-pre-line break-words">{m.text}</p>
                                     </div>

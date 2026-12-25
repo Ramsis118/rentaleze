@@ -58,9 +58,9 @@ router.get('/:id', authenticate, (req, res) => {
 
         const messages = db.prepare(`
             SELECT m.id, m.conversation_id, m.sender_id, m.text, m.is_read, m.created_at, m.sender_role,
-                   CASE WHEN m.sender_role = 'support' THEN 'Rentaleze Support' ELSE u.first_name END AS sender_name,
+                   CASE WHEN m.sender_role = 'support' THEN 'Rentaleze Support' WHEN m.sender_role = 'system' THEN 'Rentaleze' ELSE u.first_name END AS sender_name,
                    CASE WHEN m.sender_role = 'support' THEN u.first_name END AS support_agent,
-                   CASE WHEN m.sender_role = 'support' THEN NULL ELSE u.avatar END AS sender_avatar
+                   CASE WHEN m.sender_role IN ('support', 'system') THEN NULL ELSE u.avatar END AS sender_avatar
             FROM messages m
             JOIN users u ON m.sender_id = u.id
             WHERE m.conversation_id = ?
