@@ -30,6 +30,7 @@ jobs:
         run: |
           node server/scripts/smoke-shipping.js
           node server/scripts/smoke-trust.js
+          node server/scripts/smoke-identity.js
           node server/scripts/smoke-helpdesk.js
           node server/scripts/smoke-records.js
       - name: Stripe test-mode suites

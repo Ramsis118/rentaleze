@@ -58,6 +58,16 @@ export default function VerificationPage() {
         return () => clearInterval(timer)
     }, [searchParams]) // eslint-disable-line react-hooks/exhaustive-deps
 
+    // Keep checking while the result is pending, so nobody has to refresh the page
+    useEffect(() => {
+        if (status?.idStatus !== 'pending' || searchParams.get('returned') === '1') return
+        const timer = setInterval(async () => {
+            const s = await load()
+            if (s && s.idStatus !== 'pending') refreshUser()
+        }, 10000)
+        return () => clearInterval(timer)
+    }, [status?.idStatus, searchParams]) // eslint-disable-line react-hooks/exhaustive-deps
+
     const run = async (key, fn) => {
         setBusy(key)
         setError('')
@@ -126,6 +136,13 @@ export default function VerificationPage() {
                 <StepCard number={1} title="Verify your ID" done={idDone}>
                     {idDone ? (
                         <p className="text-sm text-emerald-700">Your ID is verified.</p>
+                    ) : status.idStatus === 'pending' && status.idUnfinished && searchParams.get('returned') !== '1' ? (
+                        <>
+                            <p className="text-sm text-rl-gray mb-3">You started your ID check but didn't finish it. Pick up again whenever you're ready.</p>
+                            <button onClick={startId} disabled={busy === 'id'} className="btn-primary text-sm disabled:opacity-60">
+                                {busy === 'id' ? 'Opening…' : 'Start again'}
+                            </button>
+                        </>
                     ) : status.idStatus === 'pending' ? (
                         <>
                             <p className="text-sm text-rl-gray mb-3">We're checking your ID. This usually takes under a minute.</p>

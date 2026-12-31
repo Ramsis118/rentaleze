@@ -4,7 +4,7 @@ import db from '../db/database.js'
 import { authenticate } from '../middleware/auth.js'
 import {
     identityConfigured, identityDevMode, identityStripe, createIdentitySession,
-    applyIdentitySession, refreshIdentityStatus
+    applyIdentitySession, refreshIdentityStatus, isUnfinishedSession
 } from '../services/identity.js'
 import { smsConfigured, smsDevMode, toE164, sendCode, checkCode, DEV_CODE } from '../services/sms.js'
 import { safeNotify } from '../services/notify.js'
@@ -25,11 +25,12 @@ const checkLimiter = rateLimit({
     message: { error: 'Too many attempts. Please wait 15 minutes.' }
 })
 
-function statusFor(userId) {
+function statusFor(userId, session = null) {
     const u = db.prepare('SELECT id_status, id_last_error, is_verified, phone, phone_verified FROM users WHERE id = ?').get(userId)
     return {
         idStatus: u.is_verified === 1 ? 'verified' : (u.id_status || 'none'),
         idError: u.id_last_error || null,
+        idUnfinished: u.is_verified !== 1 && u.id_status === 'pending' && isUnfinishedSession(session),
         phone: u.phone || null,
         phoneVerified: u.phone_verified === 1,
         fullyVerified: u.is_verified === 1 && u.phone_verified === 1,
@@ -42,10 +43,11 @@ function statusFor(userId) {
 // Current verification status (re-checks Stripe while a check is in progress)
 router.get('/status', authenticate, async (req, res) => {
     try {
+        let session = null
         if (identityConfigured() && req.user.id_status === 'pending') {
-            await refreshIdentityStatus(req.user.id).catch(err => console.error('Identity refresh failed:', err.message))
+            session = await refreshIdentityStatus(req.user.id).catch(err => { console.error('Identity refresh failed:', err.message); return null })
         }
-        res.json(statusFor(req.user.id))
+        res.json(statusFor(req.user.id, session))
     } catch (error) {
         console.error('Verification status error:', error)
         res.status(500).json({ error: 'Failed to load verification status' })
@@ -58,6 +60,13 @@ router.post('/identity/start', authenticate, async (req, res) => {
         if (req.user.is_verified === 1) return res.status(400).json({ error: 'Your ID is already verified.' })
         if (identityDevMode()) return res.json({ dev: true })
         if (!identityConfigured()) return res.status(503).json({ error: 'ID verification is not available yet. Please try again later.' })
+
+        // They may have finished the last check on their phone: don't throw that result away
+        if (req.user.id_status === 'pending') {
+            const current = await refreshIdentityStatus(req.user.id).catch(() => null)
+            if (current?.status === 'verified') return res.status(400).json({ error: 'Your ID is already verified.' })
+            if (current?.status === 'processing') return res.status(409).json({ error: 'We are still checking your ID. This usually takes under a minute.' })
+        }
 
         const base = process.env.FRONTEND_URL || `${req.protocol}://${req.get('host')}`
         const session = await createIdentitySession(req.user, `${base}/dashboard/verification?returned=1`)
