@@ -6,7 +6,7 @@
 
 /* The slight enlargement hides the edges while a layer drifts */
 .hs-layer { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; object-fit: cover; object-position: 78% 45%; transform: scale(1.05); }
-.is-on > .hs-layer, .is-leaving > .hs-layer { animation: hs-drift var(--hs-time, 8600ms) linear both; will-change: transform; }
+.is-on > .hs-layer, .is-leaving > .hs-layer { animation: hs-drift var(--hs-time, 9600ms) linear both; will-change: transform; }
 .hs-still .hs-layer { animation-play-state: paused; }
 @keyframes hs-drift {
   from { transform: translate3d(calc(var(--hs-drift) * -1), 0, 0) scale(1.05); }
@@ -34,8 +34,32 @@
   .hs .hs-layer { animation: none; will-change: auto; }
 }
 
+/* The names of the rented things and the caption. Quiet on purpose: they fade in and never move much. */
+.hs-notes { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+.hs-notes-scene { position: absolute; inset: 0; opacity: 0; visibility: hidden; }
+.hs-notes-scene.is-on { opacity: 1; visibility: visible; }
+.hs-notes-scene.is-leaving { opacity: 0; visibility: visible; transition: opacity .6s ease; }
+.hs-note { position: absolute; display: flex; align-items: center; gap: 7px; margin: -13px 0 0 -11px; padding: 0 11px 0 8px; height: 26px; border-radius: 99px;
+  background: rgba(7,13,36,.62); color: #fff; font: 600 13px/1 Inter, system-ui, sans-serif; white-space: nowrap; }
+.hs-note::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 9px; background: #00C8FF; }
+.hs-note.is-flipped { flex-direction: row-reverse; padding: 0 8px 0 11px; transform: translateX(calc(-100% + 22px)); }
+.hs-caption { position: absolute; top: 20px; right: max(24px, calc(50% - 600px)); margin: 0; padding: 7px 14px; border-radius: 16px;
+  background: rgba(7,13,36,.62); color: #fff; font: 600 14px/1.35 Inter, system-ui, sans-serif; }
+.hs-offer { color: #9FE8FF; }
+.is-on > .hs-note, .is-on .hs-offer, .is-on .hs-caption,
+.is-leaving > .hs-note, .is-leaving .hs-offer, .is-leaving .hs-caption { animation: hs-note .7s ease var(--hs-at, 500ms) both; }
+.hs-still .hs-note, .hs-still .hs-offer, .hs-still .hs-caption { animation-play-state: paused; }
+.hs-all .hs-note, .hs-all .hs-offer, .hs-all .hs-caption { animation: none !important; }
+@keyframes hs-note { from { opacity: 0; } to { opacity: 1; } }
+@media (max-width: 1023px) {
+  .hs-caption { top: auto; right: auto; left: 16px; max-width: calc(100% - 32px); bottom: var(--hs-caption-bottom, 20px); font-size: 13px; padding: 5px 11px; }
+}
+@media (max-width: 767px) {
+  .hs-note { font-size: 12px; height: 24px; margin-top: -12px; }
+}
+
 .hs-controls { display: flex; align-items: center; }
-.hs-controls button { all: unset; box-sizing: border-box; display: grid; place-items: center; width: 32px; height: 44px; cursor: pointer; border-radius: 8px; }
+.hs-controls button { all: unset; box-sizing: border-box; display: grid; place-items: center; width: 28px; height: 44px; cursor: pointer; border-radius: 8px; }
 .hs-controls button:hover { box-shadow: none; filter: none; }
 .hs-controls button:focus-visible { outline: 2px solid #00C8FF; outline-offset: -2px; }
 .hs-dot::before { content: ""; width: 9px; height: 9px; border-radius: 99px; background: rgba(255,255,255,.55); box-shadow: 0 0 0 1px rgba(7,13,36,.35); transition: width .3s, background .3s; }

@@ -36,6 +36,7 @@ export default function Hero() {
   const [location, setLocation] = useState('')
   const navigate = useNavigate()
   const sceneControls = useRef(null)
+  const sceneNotes = useRef(null)
 
   const handleSearch = (e) => {
     e.preventDefault()
@@ -66,9 +67,10 @@ export default function Hero() {
 
       {/* Rotating pictures: a band on top on phones and tablets, beside the text from lg up.
           The shade keeps the headline readable over any picture. */}
-      <div className="absolute inset-x-0 top-0 h-80 sm:h-[26rem] lg:h-[700px]">
-        <HeroScenes controlsRef={sceneControls} />
+      <div className="absolute isolate inset-x-0 top-0 h-80 sm:h-[26rem] lg:h-[700px]">
+        <HeroScenes controlsRef={sceneControls} notesRef={sceneNotes} />
         <div className="hero-shade absolute inset-0 pointer-events-none" />
+        <div ref={sceneNotes} className="hero-notes" />
       </div>
 
       <div className="relative max-w-7xl mx-auto px-4 sm:px-6"><div className="max-w-xl lg:max-w-md xl:max-w-xl">
