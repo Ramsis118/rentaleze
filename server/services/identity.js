@@ -82,10 +82,14 @@ export function applyIdentitySession(session) {
     return userId
 }
 
+// Opened Stripe's page but left before sending anything: they need a way to start again
+export const isUnfinishedSession = (session) => session?.status === 'requires_input' && !session.last_error
+
 export async function refreshIdentityStatus(userId) {
     const stripe = identityStripe()
     const user = db.prepare('SELECT identity_session_id FROM users WHERE id = ?').get(userId)
-    if (!stripe || !user?.identity_session_id) return
+    if (!stripe || !user?.identity_session_id) return null
     const session = await stripe.identity.verificationSessions.retrieve(user.identity_session_id)
     applyIdentitySession(session)
+    return session
 }
