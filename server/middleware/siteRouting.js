@@ -6,6 +6,7 @@ import { dirname, join } from 'path'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const WAITLIST_DIR = join(__dirname, '..', 'waitlist')
+const ROOT = join(__dirname, '..', '..')
 
 // Hosts that show only the coming-soon page, e.g. "rentaleze.com,www.rentaleze.com"
 const WAITLIST_HOSTS = (process.env.WAITLIST_HOSTS || '')
@@ -60,6 +61,14 @@ export function siteRouting() {
     // Preview of the coming-soon page on any host
     router.get('/coming-soon', (req, res) => res.sendFile(join(WAITLIST_DIR, 'index.html')))
     router.get('/waitlist.js', (req, res) => res.sendFile(join(WAITLIST_DIR, 'waitlist.js')))
+
+    router.get('/hero-init.js', (req, res) => res.sendFile(join(WAITLIST_DIR, 'hero-init.js')))
+    // Hero pictures and their script: the coming-soon page needs them too, and it has no other static files.
+    // no-cache still lets browsers keep a copy; they only check that it is current.
+    const heroFiles = { index: false, setHeaders: (res) => res.set('Cache-Control', 'no-cache') }
+    router.use('/hero', express.static(join(ROOT, 'shared', 'hero'), heroFiles),
+        express.static(join(ROOT, 'public', 'hero'), heroFiles),
+        (req, res) => res.status(404).end())
 
     router.use((req, res, next) => {
         const host = (req.hostname || '').toLowerCase()

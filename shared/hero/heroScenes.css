@@ -1,0 +1,44 @@
+/* Rotating layered hero pictures. Behaviour: heroScenes.js */
+.hs { position: absolute; inset: 0; overflow: hidden; pointer-events: none; isolation: isolate; }
+.hs-scene { position: absolute; inset: 0; opacity: 0; visibility: hidden; transition: opacity 1.5s ease-in-out, visibility 0s 1.5s; }
+.hs-scene.is-on { opacity: 1; visibility: visible; z-index: 1; transition: opacity 1.5s ease-in-out; }
+.hs-scene.is-leaving { opacity: 1; visibility: visible; z-index: 0; transition: none; } /* stays under the one fading in */
+
+/* The slight enlargement hides the edges while a layer drifts */
+.hs-layer { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; object-fit: cover; object-position: 78% 45%; transform: scale(1.05); }
+.is-on > .hs-layer, .is-leaving > .hs-layer { animation: hs-drift var(--hs-time, 8600ms) linear both; will-change: transform; }
+.hs-still .hs-layer { animation-play-state: paused; }
+@keyframes hs-drift {
+  from { transform: translate3d(calc(var(--hs-drift) * -1), 0, 0) scale(1.05); }
+  to   { transform: translate3d(var(--hs-drift), 0, 0) scale(1.075); }
+}
+
+/* Phones: only the far background moves, so there is one moving layer to draw */
+@media (max-width: 1023px) {
+  .hs-layer { object-position: 96% 25%; } /* keeps both people in the narrow frame */
+}
+/* Side by side with the text: the picture keeps to the right and melts into the ground, on very wide screens too */
+@media (min-width: 1024px) {
+  .hs { left: auto; right: max(0px, 50vw - 850px); width: min(100%, 1500px);
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 36%); mask-image: linear-gradient(90deg, transparent, #000 36%); }
+}
+@media (min-width: 1700px) {
+  .hs { -webkit-mask-image: linear-gradient(90deg, transparent, #000 36%, #000 90%, transparent); mask-image: linear-gradient(90deg, transparent, #000 36%, #000 90%, transparent); }
+}
+@media (max-width: 767px) {
+  .is-on > .hs-layer:not(:first-child), .is-leaving > .hs-layer:not(:first-child) { animation: none; will-change: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hs-scene, .hs-scene.is-on { transition: none; }
+  .hs-scene.is-leaving { opacity: 0; visibility: hidden; }
+  .hs .hs-layer { animation: none; will-change: auto; }
+}
+
+.hs-controls { display: flex; align-items: center; }
+.hs-controls button { all: unset; box-sizing: border-box; display: grid; place-items: center; width: 32px; height: 44px; cursor: pointer; border-radius: 8px; }
+.hs-controls button:hover { box-shadow: none; filter: none; }
+.hs-controls button:focus-visible { outline: 2px solid #00C8FF; outline-offset: -2px; }
+.hs-dot::before { content: ""; width: 9px; height: 9px; border-radius: 99px; background: rgba(255,255,255,.55); box-shadow: 0 0 0 1px rgba(7,13,36,.35); transition: width .3s, background .3s; }
+.hs-dot[aria-current="true"]::before { width: 24px; background: #fff; }
+.hs-pause::before { content: ""; width: 11px; height: 13px; border: solid #fff; border-width: 0 4px; box-sizing: border-box; }
+.hs-pause.is-paused::before { width: 0; height: 0; border-style: solid; border-width: 7px 0 7px 12px; border-color: transparent transparent transparent #fff; }

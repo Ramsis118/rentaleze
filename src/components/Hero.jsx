@@ -1,5 +1,6 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import HeroScenes from './HeroScenes'
 
 const LocationIcon = () => (
   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -34,6 +35,7 @@ export default function Hero() {
   const [query, setQuery] = useState('')
   const [location, setLocation] = useState('')
   const navigate = useNavigate()
+  const sceneControls = useRef(null)
 
   const handleSearch = (e) => {
     e.preventDefault()
@@ -44,7 +46,7 @@ export default function Hero() {
   }
 
   return (
-    <section className="relative overflow-hidden bg-rl-midnight pt-16 pb-20">
+    <section className="relative overflow-hidden bg-rl-midnight pt-60 sm:pt-80 lg:pt-20 pb-20">
       {/* Decorative background: volt + electric glows over midnight */}
       <div className="absolute inset-0 overflow-hidden pointer-events-none">
         <div className="absolute -top-32 -right-24 w-[36rem] h-[28rem] bg-rl-blue rounded-full opacity-30 blur-3xl" />
@@ -62,7 +64,14 @@ export default function Hero() {
         <div className="absolute top-0 inset-x-0 h-px bg-gradient-to-r from-transparent via-rl-electric/70 to-transparent" />
       </div>
 
-      <div className="relative max-w-4xl mx-auto px-4 sm:px-6 text-center">
+      {/* Rotating pictures: a band on top on phones and tablets, beside the text from lg up.
+          The shade keeps the headline readable over any picture. */}
+      <div className="absolute inset-x-0 top-0 h-80 sm:h-[26rem] lg:h-[700px]">
+        <HeroScenes controlsRef={sceneControls} />
+        <div className="hero-shade absolute inset-0 pointer-events-none" />
+      </div>
+
+      <div className="relative max-w-7xl mx-auto px-4 sm:px-6"><div className="max-w-xl lg:max-w-md xl:max-w-xl">
         {/* Eyebrow badge */}
         <div className="inline-flex items-center gap-2 bg-rl-blue/15 border border-rl-electric/40 text-rl-blue-200 font-display text-xs font-bold uppercase tracking-[.14em] px-4 py-1.5 rounded-full mb-6">
           <span className="w-1.5 h-1.5 bg-rl-electric rounded-full animate-pulse" />
@@ -70,18 +79,18 @@ export default function Hero() {
         </div>
 
         {/* Main headline */}
-        <h1 className="text-4xl sm:text-5xl md:text-6xl font-black !text-white leading-[1.05] mb-5">
+        <h1 className="text-4xl sm:text-5xl xl:text-6xl font-black !text-white leading-[1.05] mb-5">
           <span className="text-chrome-gradient">Rent Anything.</span><br />
           <span className="text-volt-gradient">Earn From Everything.</span>
         </h1>
 
-        <p className="text-lg text-[#A3ABBD] max-w-2xl mx-auto mb-10 leading-relaxed">
+        <p className="text-lg text-[#D3D8E1] mb-8 leading-relaxed">
           The trusted marketplace where anyone can rent what they need or earn
           money from items sitting idle.
         </p>
 
         {/* Search card */}
-        <form onSubmit={handleSearch} className="bg-white rounded-2xl p-2 flex flex-col sm:flex-row gap-2 max-w-2xl mx-auto mb-6 ring-1 ring-rl-electric/30 shadow-[0_24px_60px_-12px_rgba(31,91,255,.45)]">
+        <form onSubmit={handleSearch} className="bg-white rounded-2xl p-2 flex flex-col sm:flex-row gap-2 mb-6 ring-1 ring-rl-electric/30 shadow-[0_24px_60px_-12px_rgba(31,91,255,.45)]">
           {/* Item search */}
           <div className="flex-1 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-rl-gray-4 border border-rl-gray-3">
             <SearchIcon />
@@ -119,13 +128,13 @@ export default function Hero() {
         </form>
 
         {/* Popular searches */}
-        <div className="flex flex-wrap items-center justify-center gap-2 mb-10">
-          <span className="text-xs text-rl-gray-2 font-medium">Popular:</span>
+        <div className="flex flex-wrap items-center gap-2 mb-8">
+          <span className="text-xs text-rl-chrome font-medium">Popular:</span>
           {POPULAR_SEARCHES.map(term => (
             <button
               key={term}
               onClick={() => navigate(`/browse?q=${encodeURIComponent(term)}`)}
-              className="text-xs text-rl-blue-200 hover:text-white bg-rl-blue/15 hover:bg-rl-blue/25 border border-rl-blue/20 px-3 py-1 rounded-full transition-colors"
+              className="text-xs text-rl-blue-200 hover:text-white bg-rl-midnight/70 hover:bg-rl-blue/50 border border-rl-blue/40 px-3 py-1 rounded-full transition-colors"
             >
               {term}
             </button>
@@ -133,18 +142,20 @@ export default function Hero() {
         </div>
 
         {/* Trust badges */}
-        <div className="flex items-center justify-center gap-6 flex-wrap">
+        <div className="flex items-center gap-x-6 gap-y-2 flex-wrap">
           {TRUST_BADGES.map(badge => (
-            <div key={badge.text} className="flex items-center gap-2 text-rl-gray-2 text-sm">
+            <div key={badge.text} className="flex items-center gap-2 text-rl-chrome text-sm">
               <span>{badge.icon}</span>
               <span>{badge.text}</span>
             </div>
           ))}
         </div>
-      </div>
+
+        <div ref={sceneControls} className="mt-6 -ml-2" />
+      </div></div>
 
       {/* Hero stats bar */}
-      <div className="relative mt-14 border-t border-white/10">
+      <div className="relative mt-8 border-t border-white/10">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-8 grid grid-cols-3 gap-4 text-center">
           {[
             { num: 'Any', label: 'Category' },

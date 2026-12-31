@@ -56,6 +56,15 @@
     @apply font-display text-xs font-bold text-rl-blue-600 uppercase;
     letter-spacing: .18em;
   }
+  /* Midnight shade over the rotating hero pictures: from below on phones, from the text side on wider screens */
+  .hero-shade { background: linear-gradient(180deg, rgba(7,13,36,.15) 0%, rgba(7,13,36,.15) 40%, #070D24 100%); }
+  @media (min-width: 1024px) {
+    .hero-shade {
+      background:
+        linear-gradient(0deg, #070D24 0%, rgba(7,13,36,.55) 70px, transparent 170px),
+        linear-gradient(90deg, #070D24 0%, rgba(7,13,36,.88) 34%, rgba(7,13,36,.35) 48%, transparent 60%);
+    }
+  }
   .text-volt-gradient {
     background: linear-gradient(135deg, #00C8FF 0%, #1F5BFF 100%);
     -webkit-background-clip: text; background-clip: text; color: transparent;
